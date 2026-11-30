@@ -11,7 +11,9 @@ import {
   FlaskConical,
   FileText,
   Eye,
+  Loader2,
   Microscope,
+  Mail,
   Plus,
   Search,
   ShieldCheck,
@@ -126,6 +128,7 @@ export function LaboratoryWorkspace({ section }: Props) {
   const [orderPageSize, setOrderPageSize] = useState(20);
   const [orderTotal, setOrderTotal] = useState(0);
   const [saving, setSaving] = useState(false);
+  const [orderActionLoading, setOrderActionLoading] = useState<Record<string, "payment" | "results" | "print" | "download" | "send">>({});
   const [message, setMessage] = useState("");
   const [facilities, setFacilities] = useState<any[]>([]);
   const [investigations, setInvestigations] = useState<any[]>([]);
@@ -580,6 +583,7 @@ export function LaboratoryWorkspace({ section }: Props) {
   };
 
   const openPayment = async (order: any) => {
+    setOrderActionLoading((current) => ({ ...current, [order.id]: "payment" }));
     const outstanding = Math.max(
       0,
       Number(order.totalAmount || 0) - Number(order.paidAmount || 0),
@@ -599,6 +603,11 @@ export function LaboratoryWorkspace({ section }: Props) {
     setPaymentReference("");
     setPaystackReference(null);
     setPaymentError("");
+    setOrderActionLoading((current) => {
+      const next = { ...current };
+      delete next[order.id];
+      return next;
+    });
   };
 
   const recordPayment = async (reference?: string) => {
@@ -724,6 +733,9 @@ export function LaboratoryWorkspace({ section }: Props) {
 
   const openResults = async (order: any, preserveUnsaved = false) => {
     const generation = ++resultRequestGeneration.current;
+    if (!preserveUnsaved) {
+      setOrderActionLoading((current) => ({ ...current, [order.id]: "results" }));
+    }
     setResultError("");
     if (!preserveUnsaved) {
       setResultDraft({});
@@ -757,8 +769,22 @@ export function LaboratoryWorkspace({ section }: Props) {
       resultDraftRef.current = draft;
       setResultDraft(draft);
       setResultOrder(detailed);
+      if (!preserveUnsaved) {
+        setOrderActionLoading((current) => {
+          const next = { ...current };
+          delete next[order.id];
+          return next;
+        });
+      }
     } catch (error) {
       if (generation !== resultRequestGeneration.current) return;
+      if (!preserveUnsaved) {
+        setOrderActionLoading((current) => {
+          const next = { ...current };
+          delete next[order.id];
+          return next;
+        });
+      }
       toast.error(error instanceof Error ? error.message : "Unable to open result capture");
     }
   };
@@ -895,6 +921,8 @@ export function LaboratoryWorkspace({ section }: Props) {
   };
 
   const openLaboratoryReport = async (order: any, download = false) => {
+    const action = download ? "download" : "print";
+    setOrderActionLoading((current) => ({ ...current, [order.id]: action }));
     try {
       const response = await fetch(`${API_URL}/api/orders/${order.id}/report`, {
         credentials: "include",
@@ -918,6 +946,35 @@ export function LaboratoryWorkspace({ section }: Props) {
       window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Unable to open laboratory report");
+    } finally {
+      setOrderActionLoading((current) => {
+        const next = { ...current };
+        delete next[order.id];
+        return next;
+      });
+    }
+  };
+
+  const sendLaboratoryReport = async (order: any) => {
+    setOrderActionLoading((current) => ({ ...current, [order.id]: "send" }));
+    try {
+      const response = await fetch(`${API_URL}/api/orders/${order.id}/send-report`, {
+        method: "POST",
+        credentials: "include",
+      });
+      const body = await response.json().catch(() => null);
+      if (!response.ok) throw new Error(body?.error || "Unable to send laboratory report");
+      toast.success("Laboratory report sent", {
+        description: `The report was emailed to ${body.email || "the selected clinician"}.`,
+      });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Unable to send laboratory report");
+    } finally {
+      setOrderActionLoading((current) => {
+        const next = { ...current };
+        delete next[order.id];
+        return next;
+      });
     }
   };
 
@@ -1284,6 +1341,8 @@ export function LaboratoryWorkspace({ section }: Props) {
                 onCaptureResults={(order) => void openResults(order)}
                 onOpenReport={(order) => void openLaboratoryReport(order)}
                 onDownloadReport={(order) => void openLaboratoryReport(order, true)}
+                onSendReport={(order) => void sendLaboratoryReport(order)}
+                getActionLoading={(orderId) => orderActionLoading[orderId]}
                 onViewClaim={(claim) => setClaimDetails(claim)}
                 onExportClaim={(claim) => void exportIndividualClaim(claim)}
                 onEditUser={(user) => {
@@ -1900,6 +1959,8 @@ function RecordTable({
   onCaptureResults,
   onOpenReport,
   onDownloadReport,
+  onSendReport,
+  getActionLoading,
   onEditUser,
   onToggleUser,
   onViewClaim,
@@ -1914,6 +1975,8 @@ function RecordTable({
   onCaptureResults?: (order: any) => void;
   onOpenReport?: (order: any) => void;
   onDownloadReport?: (order: any) => void;
+  onSendReport?: (order: any) => void;
+  getActionLoading?: (orderId: string) => "payment" | "results" | "print" | "download" | "send" | undefined;
   onEditUser?: (user: any) => void;
   onToggleUser?: (user: any) => void;
   onViewClaim?: (claim: any) => void;
@@ -2039,7 +2102,11 @@ function RecordTable({
                           variant="outline"
                           className="cursor-pointer"
                           onClick={() => onReceivePayment?.(row)}
+                          disabled={getActionLoading?.(row.id) === "payment"}
                         >
+                          {getActionLoading?.(row.id) === "payment" && (
+                            <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
+                          )}
                           Receive payment
                         </Button>
                       )}
@@ -2055,8 +2122,13 @@ function RecordTable({
                           variant="outline"
                           className="cursor-pointer"
                           onClick={() => onCaptureResults?.(row)}
+                          disabled={getActionLoading?.(row.id) === "results"}
                         >
-                          <FileText className="mr-1 h-3.5 w-3.5" />
+                          {getActionLoading?.(row.id) === "results" ? (
+                            <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <FileText className="mr-1 h-3.5 w-3.5" />
+                          )}
                           Capture results
                         </Button>
                       )}
@@ -2067,17 +2139,37 @@ function RecordTable({
                             variant="outline"
                             className="cursor-pointer"
                             onClick={() => onOpenReport?.(row)}
+                            disabled={getActionLoading?.(row.id) !== undefined}
                           >
-                            Print
+                            {getActionLoading?.(row.id) === "print" ? (
+                              <><Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />Loading...</>
+                            ) : "Print"}
                           </Button>
                           <Button
                             size="sm"
                             variant="outline"
                             className="cursor-pointer"
                             onClick={() => onDownloadReport?.(row)}
+                            disabled={getActionLoading?.(row.id) !== undefined}
                           >
-                            <Download className="mr-1 h-3.5 w-3.5" />
-                            Download
+                            {getActionLoading?.(row.id) === "download" ? (
+                              <><Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />Downloading...</>
+                            ) : (
+                              <><Download className="mr-1 h-3.5 w-3.5" />Download</>
+                            )}
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="cursor-pointer"
+                            onClick={() => onSendReport?.(row)}
+                            disabled={getActionLoading?.(row.id) !== undefined}
+                          >
+                            {getActionLoading?.(row.id) === "send" ? (
+                              <><Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />Sending...</>
+                            ) : (
+                              <><Mail className="mr-1 h-3.5 w-3.5" />Send</>
+                            )}
                           </Button>
                         </>
                       )}

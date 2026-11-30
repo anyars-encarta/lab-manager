@@ -21,6 +21,7 @@ import {
   users,
 } from "./db/schema.js";
 import { requireAuth, requireRole } from "./middleware.js";
+import { sendEmail } from "./lib/sms.js";
 
 export const api = Router();
 api.use(requireAuth);
@@ -1462,18 +1463,20 @@ api.post("/orders/:id/complete", requireRole("admin", "technician"), asyncRoute(
   }
 }));
 
-api.get("/orders/:id/report", asyncRoute(async (req, res) => {
-  const order = await db.query.labOrders.findFirst({ where: eq(labOrders.id, String(req.params.id)) });
-  if (!order) return res.status(404).json({ error: "Order not found" });
-  if (order.status !== "completed") return res.status(409).json({ error: "Report is available only after completion" });
+const buildLaboratoryReport = async (orderId: string) => {
+  const order = await db.query.labOrders.findFirst({ where: eq(labOrders.id, orderId) });
+  if (!order) throw Object.assign(new Error("Order not found"), { statusCode: 404 });
+  if (order.status !== "completed") throw Object.assign(new Error("Report is available only after completion"), { statusCode: 409 });
   const patient = await db.query.patients.findFirst({ where: eq(patients.id, order.patientId) });
   const profile = (await db.select().from(laboratoryProfiles).limit(1))[0];
   const items = await db.select().from(orderItems).where(eq(orderItems.orderId, order.id));
-
-  res.setHeader("Content-Type", "application/pdf");
-  res.setHeader("Content-Disposition", `inline; filename="${order.orderNumber}.pdf"`);
   const pdf = new PDFDocument({ size: "A4", margin: 50 });
-  pdf.pipe(res);
+  const chunks: Buffer[] = [];
+  pdf.on("data", (chunk: Buffer) => chunks.push(chunk));
+  const completed = new Promise<Buffer>((resolve, reject) => {
+    pdf.on("end", () => resolve(Buffer.concat(chunks)));
+    pdf.on("error", reject);
+  });
   if (profile?.logoUrl) {
     try {
       const logo = await readLimitedImage(profile.logoUrl);
@@ -1534,6 +1537,61 @@ api.get("/orders/:id/report", asyncRoute(async (req, res) => {
     align: "left",
   });
   pdf.end();
+  return { order, buffer: await completed };
+};
+
+api.get("/orders/:id/report", asyncRoute(async (req, res) => {
+  try {
+    const { order, buffer } = await buildLaboratoryReport(String(req.params.id));
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("Content-Disposition", `inline; filename="${order.orderNumber}.pdf"`);
+    res.send(buffer);
+  } catch (error) {
+    const statusCode = (error as { statusCode?: number }).statusCode;
+    if (statusCode) return res.status(statusCode).json({ error: error instanceof Error ? error.message : "Unable to generate report" });
+    throw error;
+  }
+}));
+
+api.post("/orders/:id/send-report", asyncRoute(async (req, res) => {
+  const orderId = String(req.params.id);
+  const order = await db.query.labOrders.findFirst({ where: eq(labOrders.id, orderId) });
+  if (!order) return res.status(404).json({ error: "Order not found" });
+  if (order.status !== "completed") return res.status(409).json({ error: "Report is available only after completion" });
+  if (!order.clinicianId) return res.status(400).json({ error: "This order has no selected clinician" });
+
+  const clinician = await db.query.clinicians.findFirst({ where: eq(clinicians.id, order.clinicianId) });
+  if (!clinician?.email) return res.status(400).json({ error: "The selected clinician has no email address" });
+
+  let report: Awaited<ReturnType<typeof buildLaboratoryReport>>;
+  try {
+    report = await buildLaboratoryReport(orderId);
+  } catch (error) {
+    const statusCode = (error as { statusCode?: number }).statusCode;
+    if (statusCode) return res.status(statusCode).json({ error: error instanceof Error ? error.message : "Unable to generate report" });
+    throw error;
+  }
+
+  const emailResult = await sendEmail({
+    to: clinician.email,
+    subject: `Laboratory report - ${report.order.orderNumber}`,
+    text: `Dear ${clinician.name}, please find attached laboratory report ${report.order.orderNumber}.`,
+    html: `<p>Dear ${clinician.name},</p><p>Please find attached laboratory report ${report.order.orderNumber}.</p>`,
+    attachments: [{
+      filename: `${report.order.orderNumber}.pdf`,
+      contentBase64: report.buffer.toString("base64"),
+      contentType: "application/pdf",
+    }],
+  });
+  if (!emailResult.success) {
+    const status = emailResult.code === "EMAIL_NOT_CONFIGURED"
+      ? 503
+      : emailResult.retryable
+        ? 502
+        : 400;
+    return res.status(status).json({ error: emailResult.message });
+  }
+  res.json({ sent: true, email: clinician.email });
 }));
 
 api.get("/reports/summary", requireRole("admin", "doctor", "account"), asyncRoute(async (req, res) => {
