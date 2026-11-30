@@ -6,6 +6,7 @@ import { z } from "zod";
 import { auth } from "./auth.js";
 import { db } from "./db";
 import {
+  clinicians,
   facilities,
   investigations,
   labOrders,
@@ -306,6 +307,95 @@ api.patch("/facilities/:id", requireRole("admin"), asyncRoute(async (req, res) =
   const [updated] = await db.update(facilities).set(body).where(eq(facilities.id, id)).returning();
   if (!updated) return res.status(404).json({ error: "Facility not found" });
   res.json(updated);
+}));
+
+api.get("/clinicians", asyncRoute(async (req, res) => {
+  const search = typeof req.query.search === "string" ? req.query.search.trim() : "";
+  const page = Math.max(1, Number(req.query.page || 1) || 1);
+  const pageSize = Math.min(100, Math.max(1, Number(req.query.pageSize || 100) || 100));
+  const offset = (page - 1) * pageSize;
+  const where = search
+    ? or(
+        ilike(clinicians.name, `%${search}%`),
+        ilike(clinicians.phone, `%${search}%`),
+        ilike(clinicians.email, `%${search}%`),
+      )
+    : undefined;
+  const [rows, countRows] = await Promise.all([
+    db.select({
+      clinician: clinicians,
+      facility: {
+        id: facilities.id,
+        name: facilities.name,
+        code: facilities.code,
+      },
+    })
+      .from(clinicians)
+      .leftJoin(facilities, eq(clinicians.facilityId, facilities.id))
+      .where(where)
+      .orderBy(asc(clinicians.name))
+      .limit(pageSize)
+      .offset(offset),
+    db.select({ count: sql<number>`count(*)::int` }).from(clinicians).where(where),
+  ]);
+  res.json({
+    data: rows.map((row) => ({
+      ...row.clinician,
+      facility: row.facility,
+    })),
+    page,
+    pageSize,
+    total: Number(countRows[0]?.count || 0),
+  });
+}));
+
+api.post("/clinicians", requireRole("admin"), asyncRoute(async (req, res) => {
+  const body = z.object({
+    name: z.string().trim().min(2),
+    phone: z.union([z.string().trim().max(30), z.literal("")]).optional(),
+    email: z.union([z.email(), z.literal("")]).optional(),
+    facilityId: z.uuid(),
+    active: z.boolean().optional(),
+  }).parse(req.body);
+  const facility = await db.query.facilities.findFirst({ where: eq(facilities.id, body.facilityId) });
+  if (!facility) return res.status(400).json({ error: "A valid referring facility is required" });
+  const [created] = await db.insert(clinicians).values({
+    name: body.name,
+    phone: body.phone || null,
+    email: body.email || null,
+    facilityId: body.facilityId,
+    active: body.active ?? true,
+  }).returning();
+  res.status(201).json(created);
+}));
+
+api.patch("/clinicians/:id", requireRole("admin"), asyncRoute(async (req, res) => {
+  const body = z.object({
+    name: z.string().trim().min(2).optional(),
+    phone: z.union([z.string().trim().max(30), z.literal("")]).nullable().optional(),
+    email: z.union([z.email(), z.literal("")]).nullable().optional(),
+    facilityId: z.uuid().nullable().optional(),
+    active: z.boolean().optional(),
+  }).parse(req.body);
+  if (body.facilityId) {
+    const facility = await db.query.facilities.findFirst({ where: eq(facilities.id, body.facilityId) });
+    if (!facility) return res.status(400).json({ error: "A valid referring facility is required" });
+  }
+  const values = {
+    ...body,
+    phone: body.phone === "" ? null : body.phone,
+    email: body.email === "" ? null : body.email,
+    updatedAt: new Date(),
+  };
+  const [updated] = await db.update(clinicians).set(values).where(eq(clinicians.id, String(req.params.id))).returning();
+  if (!updated) return res.status(404).json({ error: "Clinician not found" });
+  res.json(updated);
+}));
+
+api.delete("/clinicians/:id", requireRole("admin"), asyncRoute(async (req, res) => {
+  const [deleted] = await db.delete(clinicians).where(eq(clinicians.id, String(req.params.id))).returning();
+  if (!deleted) return res.status(404).json({ error: "Clinician not found" });
+  res.status(204).send();
 }));
 
 api.get("/laboratory-profile", asyncRoute(async (_req, res) => {
@@ -767,10 +857,14 @@ api.post("/patients/register-request", requireRole("admin", "frontdesk"), asyncR
     nhisStatus: z.string().optional(),
     isInsured: z.boolean(),
     claimCheckCode: z.string().trim().max(100).optional(),
-    clinicianName: z.string().optional(),
+    clinicianId: z.uuid(),
     notes: z.string().optional(),
     investigationIds: z.array(z.uuid()).min(1),
   }).parse(req.body);
+  const clinician = await db.query.clinicians.findFirst({
+    where: and(eq(clinicians.id, body.clinicianId), eq(clinicians.active, true)),
+  });
+  if (!clinician) return res.status(400).json({ error: "A valid active clinician is required" });
   if (body.isInsured) {
     if (!body.nhisNumber?.trim()) return res.status(400).json({ error: "NHIS number is required for insured patients" });
     if (!body.nhisStatus?.trim()) return res.status(400).json({ error: "NHIS status is required for insured patients" });
@@ -811,7 +905,8 @@ api.post("/patients/register-request", requireRole("admin", "frontdesk"), asyncR
       patientId: patient.id,
       facilityId: body.facilityId,
       createdBy: req.appUser!.id,
-      clinicianName: body.clinicianName,
+      clinicianId: clinician.id,
+      clinicianName: clinician.name,
       notes: body.notes,
       totalAmount: total.toFixed(2),
     }).returning();
@@ -837,7 +932,7 @@ api.post("/orders", requireRole("admin", "frontdesk"), asyncRoute(async (req, re
   const body = z.object({
     facilityId: z.uuid(),
     patientId: z.uuid(),
-    clinicianName: z.string().optional(),
+    clinicianId: z.uuid(),
     notes: z.string().optional(),
     isInsured: z.boolean().optional(),
     nhisNumber: z.string().optional(),
@@ -845,6 +940,10 @@ api.post("/orders", requireRole("admin", "frontdesk"), asyncRoute(async (req, re
     claimCheckCode: z.string().trim().max(100).optional(),
     investigationIds: z.array(z.uuid()).min(1),
   }).parse(req.body);
+  const clinician = await db.query.clinicians.findFirst({
+    where: and(eq(clinicians.id, body.clinicianId), eq(clinicians.active, true)),
+  });
+  if (!clinician) return res.status(400).json({ error: "A valid active clinician is required" });
   const selected = await db.select().from(investigations).where(sql`${investigations.id} in ${body.investigationIds}`);
   if (selected.length !== body.investigationIds.length) {
     return res.status(400).json({ error: "One or more investigations are invalid" });
@@ -888,7 +987,8 @@ api.post("/orders", requireRole("admin", "frontdesk"), asyncRoute(async (req, re
       patientId: body.patientId,
       facilityId: body.facilityId,
       createdBy: req.appUser!.id,
-      clinicianName: body.clinicianName,
+      clinicianId: clinician.id,
+      clinicianName: clinician.name,
       notes: body.notes,
       totalAmount: total.toFixed(2),
     }).returning();

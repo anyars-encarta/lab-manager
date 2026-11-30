@@ -85,6 +85,13 @@
       "when": 1795455213322,
       "tag": "0011_order_insurance_fields",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1795455213323,
+      "tag": "0012_clinicians",
+      "breakpoints": true
     }
   ]
 }

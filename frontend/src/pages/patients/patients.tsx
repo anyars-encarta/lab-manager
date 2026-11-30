@@ -63,6 +63,7 @@ import { DataTablePagination } from "@/components/refine-ui/data-table/data-tabl
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:8000";
 
 type Facility = { id: string; name: string; code?: string };
+type Clinician = { id: string; name: string; phone?: string; email?: string; active: boolean };
 type Investigation = {
   id: string;
   code?: string;
@@ -100,6 +101,7 @@ function getInvestigationCharge(test: Investigation) {
 export function PatientsPage() {
   const [patients, setPatients] = useState<Patient[]>([]);
   const [facilities, setFacilities] = useState<Facility[]>([]);
+  const [clinicians, setClinicians] = useState<Clinician[]>([]);
   const [investigations, setInvestigations] = useState<Investigation[]>([]);
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
@@ -108,6 +110,7 @@ export function PatientsPage() {
   const [total, setTotal] = useState(0);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [facilityId, setFacilityId] = useState("");
+  const [clinicianId, setClinicianId] = useState("");
   const [selectedTests, setSelectedTests] = useState<string[]>([]);
   const [investigationSearch, setInvestigationSearch] = useState("");
   const [patientMode, setPatientMode] = useState<"new" | "existing">("new");
@@ -180,6 +183,7 @@ export function PatientsPage() {
     const lookupGeneration = generation;
     const lookupResults = await Promise.allSettled([
       fetch(`${API_URL}/api/facilities`, { credentials: "include" }),
+      fetch(`${API_URL}/api/clinicians?pageSize=100`, { credentials: "include" }),
       (async () => {
         const investigations: Investigation[] = [];
         let lookupPage = 1;
@@ -203,7 +207,7 @@ export function PatientsPage() {
     ]);
     if (lookupGeneration !== requestGeneration.current) return;
 
-    const [facilityResult, investigationResult] = lookupResults;
+    const [facilityResult, clinicianResult, investigationResult] = lookupResults;
     const lookupErrors: string[] = [];
     if (facilityResult.status === "fulfilled" && facilityResult.value.ok) {
       try {
@@ -218,6 +222,24 @@ export function PatientsPage() {
     } else {
       if (lookupGeneration === requestGeneration.current)
         lookupErrors.push("Referring facilities are unavailable");
+    }
+    if (clinicianResult.status === "fulfilled" && clinicianResult.value.ok) {
+      try {
+        const clinicianData = await clinicianResult.value.json();
+        const rows = Array.isArray(clinicianData.data)
+          ? clinicianData.data
+          : Array.isArray(clinicianData)
+            ? clinicianData
+            : [];
+        if (lookupGeneration === requestGeneration.current) {
+          setClinicians(rows.filter((clinician: Clinician) => clinician.active));
+        }
+      } catch {
+        if (lookupGeneration === requestGeneration.current)
+          lookupErrors.push("Clinicians returned invalid data");
+      }
+    } else if (lookupGeneration === requestGeneration.current) {
+      lookupErrors.push("Clinicians are unavailable");
     }
     if (
       investigationResult.status === "fulfilled" &&
@@ -302,6 +324,7 @@ export function PatientsPage() {
     ++requestDialogGeneration.current;
     setRequestPatient(patient);
     setRequestFacilityId("");
+    setClinicianId("");
     setRequestIsInsured(Boolean(patient.isInsured));
     setSelectedTests([]);
     setInvestigationSearch("");
@@ -319,6 +342,10 @@ export function PatientsPage() {
       setError("Select the referring facility.");
       return;
     }
+    if (!clinicianId) {
+      setError("Select the referring clinician.");
+      return;
+    }
     if (selectedTests.length === 0) {
       setError("Select at least one laboratory test.");
       return;
@@ -326,7 +353,6 @@ export function PatientsPage() {
     setSaving(true);
     setError("");
     const form = new FormData(event.currentTarget);
-    const clinicianName = String(form.get("clinicianName") || "").trim();
     const nhisNumber = String(form.get("nhisNumber") || "").trim();
     const nhisStatus = String(form.get("nhisStatus") || "").trim();
     const claimCheckCode = String(form.get("claimCheckCode") || "").trim();
@@ -343,7 +369,7 @@ export function PatientsPage() {
         body: JSON.stringify({
           facilityId: requestFacilityId,
           patientId: requestPatient.id,
-          ...(clinicianName ? { clinicianName } : {}),
+          clinicianId,
           isInsured: requestIsInsured,
           nhisNumber: nhisNumber || undefined,
           nhisStatus: nhisStatus || undefined,
@@ -400,6 +426,7 @@ export function PatientsPage() {
     setSelectedTests([]);
     setInvestigationSearch("");
     setIsInsured(false);
+    setClinicianId("");
     setError("");
   };
 
@@ -409,6 +436,10 @@ export function PatientsPage() {
     setSuccess(null);
     if (!facilityId) {
       setError("Select the referring facility.");
+      return;
+    }
+    if (!clinicianId) {
+      setError("Select the referring clinician.");
       return;
     }
     if (selectedTests.length === 0) {
@@ -426,7 +457,6 @@ export function PatientsPage() {
       setSaving(true);
       try {
         const form = new FormData(event.currentTarget);
-        const clinicianName = String(form.get("clinicianName") || "").trim();
         const nhisNumber = String(form.get("nhisNumber") || "").trim();
         const nhisStatus = String(form.get("nhisStatus") || "").trim();
         const claimCheckCode = String(form.get("claimCheckCode") || "").trim();
@@ -442,7 +472,7 @@ export function PatientsPage() {
           body: JSON.stringify({
             facilityId,
             patientId: existingPatient.id,
-            ...(clinicianName ? { clinicianName } : {}),
+            clinicianId,
             isInsured,
             nhisNumber: nhisNumber || undefined,
             nhisStatus: nhisStatus || undefined,
@@ -520,7 +550,7 @@ export function PatientsPage() {
           nhisStatus: values.nhisStatus || undefined,
           isInsured,
           claimCheckCode: values.claimCheckCode || undefined,
-          clinicianName: values.clinicianName || undefined,
+          clinicianId,
           notes: values.notes || undefined,
           investigationIds: selectedTests,
         }),
@@ -658,7 +688,7 @@ export function PatientsPage() {
                         onChange={setFacilityId}
                       />
                     </div>
-                    <Field name="clinicianName" label="Referring clinician" />
+                    <ClinicianSelect clinicians={clinicians} value={clinicianId} onChange={setClinicianId} />
                   </div>
                   {patientMode === "existing" ? (
                     <>
@@ -935,7 +965,7 @@ export function PatientsPage() {
                     onChange={setRequestFacilityId}
                   />
                 </div>
-                <Field name="clinicianName" label="Referring clinician" />
+                <ClinicianSelect clinicians={clinicians} value={clinicianId} onChange={setClinicianId} />
               </div>
               <div
                 key={`request-insurance-${requestPatient?.id || "none"}-${requestIsInsured}`}
@@ -1187,6 +1217,60 @@ function Field({
     <div className="space-y-2">
       <Label htmlFor={name}>{label}</Label>
       <Input id={name} name={name} type={type} required={required} defaultValue={defaultValue} />
+    </div>
+  );
+}
+
+function ClinicianSelect({
+  clinicians,
+  value,
+  onChange,
+}: {
+  clinicians: Clinician[];
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState("");
+  const selected = clinicians.find((clinician) => clinician.id === value);
+  const filtered = clinicians.filter((clinician) =>
+    `${clinician.name} ${clinician.phone || ""} ${clinician.email || ""}`
+      .toLowerCase()
+      .includes(search.toLowerCase()),
+  );
+
+  return (
+    <div className="space-y-2">
+      <Label>Referring clinician <span className="text-destructive">*</span></Label>
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger asChild>
+          <Button type="button" variant="outline" role="combobox" aria-expanded={open} className="w-full justify-between">
+            {selected ? selected.name : "Search and select clinician"}
+            <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
+          </Button>
+        </PopoverTrigger>
+        <PopoverContent className="w-(--radix-popover-trigger-width) p-0" align="start">
+          <Command shouldFilter={false}>
+            <CommandInput placeholder="Search clinician name, phone or email..." value={search} onValueChange={setSearch} />
+            <CommandList>
+              <CommandEmpty>No clinician found.</CommandEmpty>
+              <CommandGroup>
+                {filtered.map((clinician) => (
+                  <CommandItem key={clinician.id} value={clinician.id} onSelect={() => { onChange(clinician.id); setOpen(false); }}>
+                    <Check className={`mr-2 h-4 w-4 ${clinician.id === value ? "opacity-100" : "opacity-0"}`} />
+                    <div>
+                      <div>{clinician.name}</div>
+                      {(clinician.phone || clinician.email) && (
+                        <div className="text-xs text-muted-foreground">{[clinician.phone, clinician.email].filter(Boolean).join(" · ")}</div>
+                      )}
+                    </div>
+                  </CommandItem>
+                ))}
+              </CommandGroup>
+            </CommandList>
+          </Command>
+        </PopoverContent>
+      </Popover>
     </div>
   );
 }

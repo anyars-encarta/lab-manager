@@ -12,6 +12,7 @@ import {
   ClipboardList,
   FlaskConical,
   Microscope,
+  Stethoscope,
   ShieldCheck,
   UserCog,
   Users,
@@ -28,6 +29,7 @@ import { LaboratoryWorkspace } from "./pages/dashboard/workspace";
 import { PatientsPage } from "./pages/patients/patients";
 import { ReferringFacilitiesPage } from "./pages/facilities/referring-facilities";
 import { LaboratoryProfilePage } from "./pages/setup/laboratory-profile";
+import { CliniciansPage } from "./pages/clinicians/clinicians";
 import { InvestigationsPage } from "./pages/investigations/investigations";
 import { ReportsPage } from "./pages/reports/reports";
 import { Login } from "./pages/login";
@@ -52,7 +54,7 @@ function ResourceGuard({
   resource,
   section,
 }: {
-  resource: "patients" | "orders" | "investigations" | "facilities" | "laboratory-profile" | "users" | "reports" | "claims";
+  resource: "patients" | "orders" | "investigations" | "facilities" | "clinicians" | "laboratory-profile" | "users" | "reports" | "claims";
   section: "patients" | "orders" | "investigations" | "facilities" | "users" | "reports" | "claims";
 }) {
   const { data: identity } = useGetIdentity<RouteIdentity>();
@@ -68,6 +70,9 @@ function ResourceGuard({
   }
   if (allowed && resource === "facilities") {
     return <ReferringFacilitiesPage />;
+  }
+  if (allowed && resource === "clinicians") {
+    return <CliniciansPage />;
   }
   if (allowed && resource === "laboratory-profile") {
     return <LaboratoryProfilePage />;
@@ -98,6 +103,7 @@ const accessControlProvider: AccessControlProvider = {
       if (resource === "orders" && action === "edit") return { can: ["account", "technician"].includes(role) };
       if (resource === "investigations" && action === "list") return { can: ["frontdesk", "technician"].includes(role) };
       if (resource === "reports" && action === "list") return { can: ["admin", "doctor", "account"].includes(role) };
+      if (resource === "clinicians") return { can: role === "admin" };
       if (resource === "claims") return { can: false };
       if (resource === "laboratory-profile") return { can: false };
       if (resource === "facilities" || resource === "users") return { can: false };
@@ -127,6 +133,7 @@ function App() {
                 { name: "orders", list: "/orders", meta: { label: "Lab Orders", icon: <ClipboardList /> } },
                 { name: "investigations", list: "/investigations", meta: { label: "Investigations", icon: <Microscope /> } },
                 { name: "facilities", list: "/facilities", meta: { label: "Referring Facilities", icon: <Building2 /> } },
+                { name: "clinicians", list: "/clinicians", meta: { label: "Clinicians", icon: <Stethoscope /> } },
                 { name: "laboratory-profile", list: "/laboratory-profile", meta: { label: "Laboratory Profile", icon: <Building2 /> } },
                 { name: "users", list: "/users", meta: { label: "User Management", icon: <UserCog />, canDelete: false } },
                 { name: "reports", list: "/reports", meta: { label: "Reports", icon: <BarChart3 /> } },
@@ -155,6 +162,7 @@ function App() {
                   <Route path="/orders" element={<ResourceGuard resource="orders" section="orders" />} />
                   <Route path="/investigations" element={<ResourceGuard resource="investigations" section="investigations" />} />
                   <Route path="/facilities" element={<ResourceGuard resource="facilities" section="facilities" />} />
+                  <Route path="/clinicians" element={<CliniciansPage />} />
                   <Route path="/laboratory-profile" element={<ResourceGuard resource="laboratory-profile" section="facilities" />} />
                   <Route path="/users" element={<ResourceGuard resource="users" section="users" />} />
                   <Route path="/reports" element={<ResourceGuard resource="reports" section="reports" />} />

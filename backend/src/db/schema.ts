@@ -128,6 +128,21 @@ export const laboratoryProfiles = pgTable("laboratory_profiles", {
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
 
+export const clinicians = pgTable("clinicians", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  name: varchar("name", { length: 200 }).notNull(),
+  phone: varchar("phone", { length: 30 }),
+  email: varchar("email", { length: 200 }),
+  facilityId: uuid("facility_id").references(() => facilities.id, { onDelete: "set null" }),
+  active: boolean("active").notNull().default(true),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+}, (table) => [
+  uniqueIndex("clinicians_name_uidx").on(table.name),
+  index("clinicians_active_idx").on(table.active),
+  index("clinicians_facility_idx").on(table.facilityId),
+]);
+
 export const patients = pgTable("patients", {
   id: uuid("id").primaryKey().defaultRandom(),
   patientNumber: varchar("patient_number", { length: 50 }).notNull().unique(),
@@ -215,6 +230,7 @@ export const labOrders = pgTable("lab_orders", {
   paymentStatus: paymentStatus("payment_status").notNull().default("pending"),
   totalAmount: numeric("total_amount", { precision: 12, scale: 2 }).notNull().default("0"),
   paidAmount: numeric("paid_amount", { precision: 12, scale: 2 }).notNull().default("0"),
+  clinicianId: uuid("clinician_id").references(() => clinicians.id, { onDelete: "set null" }),
   clinicianName: varchar("clinician_name", { length: 200 }),
   notes: text("notes"),
   createdAt: timestamp("created_at").notNull().defaultNow(),

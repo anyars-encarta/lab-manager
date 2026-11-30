@@ -130,6 +130,8 @@ export function LaboratoryWorkspace({ section }: Props) {
   const [facilities, setFacilities] = useState<any[]>([]);
   const [investigations, setInvestigations] = useState<any[]>([]);
   const [patients, setPatients] = useState<any[]>([]);
+  const [clinicians, setClinicians] = useState<any[]>([]);
+  const [clinicianId, setClinicianId] = useState("");
   const [loadError, setLoadError] = useState("");
   const [submissionError, setSubmissionError] = useState("");
   const [editingUser, setEditingUser] = useState<any>(null);
@@ -231,7 +233,7 @@ export function LaboratoryWorkspace({ section }: Props) {
       }
       if (section === "orders") {
         try {
-          const [investigationResponse, patientResponse] = await Promise.all([
+          const [investigationResponse, patientResponse, clinicianResponse] = await Promise.all([
             (async () => {
               const investigations: any[] = [];
               let page = 1;
@@ -260,17 +262,23 @@ export function LaboratoryWorkspace({ section }: Props) {
               return investigations;
             })(),
             fetch(`${API_URL}/api/patients`, { credentials: "include" }),
+            fetch(`${API_URL}/api/clinicians?pageSize=100`, { credentials: "include" }),
           ]);
           if (!patientResponse.ok) throw new Error("Unable to load patients");
+          if (!clinicianResponse.ok) throw new Error("Unable to load clinicians");
           const [investigationsData, patientsData] = await Promise.all([
             investigationResponse,
             patientResponse.json(),
           ]);
+          const cliniciansData = await clinicianResponse.json();
           if (generation === requestGeneration.current) {
             setInvestigations(
               Array.isArray(investigationsData) ? investigationsData : [],
             );
             setPatients(Array.isArray(patientsData) ? patientsData : []);
+            setClinicians(
+              (Array.isArray(cliniciansData.data) ? cliniciansData.data : []).filter((clinician: any) => clinician.active),
+            );
           }
         } catch (error) {
           if (generation === requestGeneration.current)
@@ -374,6 +382,11 @@ export function LaboratoryWorkspace({ section }: Props) {
     setSubmissionError("");
     const form = new FormData(event.currentTarget);
     const values = Object.fromEntries(form.entries());
+    if (section === "orders" && !clinicianId) {
+      setSaving(false);
+      setSubmissionError("Select the referring clinician.");
+      return;
+    }
     const pathMap: Partial<Record<Props["section"], string>> = {
       patients: "/api/patients",
       investigations: "/api/investigations",
@@ -387,7 +400,7 @@ export function LaboratoryWorkspace({ section }: Props) {
         const payload = {
           facilityId: values.facilityId,
           patientId: values.patientId,
-          clinicianName: values.clinicianName,
+          clinicianId,
           claimCheckCode: values.claimCheckCode,
           investigationIds: selected,
         };
@@ -1107,7 +1120,7 @@ export function LaboratoryWorkspace({ section }: Props) {
                       <>
                         <FacilityField facilities={facilities} />
                         <PatientField patients={patients} />
-                        <Field name="clinicianName" label="Clinician" />
+                        <WorkspaceClinicianSelect clinicians={clinicians} value={clinicianId} onChange={setClinicianId} />
                         <Field name="claimCheckCode" label="Claims Check Code (CCC)" />
                         <InvestigationField investigations={investigations} />
                       </>
@@ -1629,6 +1642,60 @@ export function LaboratoryWorkspace({ section }: Props) {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+    </div>
+  );
+}
+
+function WorkspaceClinicianSelect({
+  clinicians,
+  value,
+  onChange,
+}: {
+  clinicians: any[];
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState("");
+  const selected = clinicians.find((clinician) => clinician.id === value);
+  const filtered = clinicians.filter((clinician) =>
+    `${clinician.name} ${clinician.phone || ""} ${clinician.email || ""}`
+      .toLowerCase()
+      .includes(search.toLowerCase()),
+  );
+
+  return (
+    <div className="space-y-2">
+      <Label>Clinician <span className="text-destructive">*</span></Label>
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger asChild>
+          <Button type="button" variant="outline" role="combobox" className="w-full justify-between">
+            {selected ? selected.name : "Search and select clinician"}
+            <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
+          </Button>
+        </PopoverTrigger>
+        <PopoverContent className="w-(--radix-popover-trigger-width) p-0" align="start">
+          <Command shouldFilter={false}>
+            <CommandInput placeholder="Search name, phone or email..." value={search} onValueChange={setSearch} />
+            <CommandList>
+              <CommandEmpty>No clinician found.</CommandEmpty>
+              <CommandGroup>
+                {filtered.map((clinician) => (
+                  <CommandItem key={clinician.id} value={clinician.id} onSelect={() => { onChange(clinician.id); setOpen(false); }}>
+                    <Check className={`mr-2 h-4 w-4 ${clinician.id === value ? "opacity-100" : "opacity-0"}`} />
+                    <div>
+                      <div>{clinician.name}</div>
+                      {(clinician.phone || clinician.email) && (
+                        <div className="text-xs text-muted-foreground">{[clinician.phone, clinician.email].filter(Boolean).join(" · ")}</div>
+                      )}
+                    </div>
+                  </CommandItem>
+                ))}
+              </CommandGroup>
+            </CommandList>
+          </Command>
+        </PopoverContent>
+      </Popover>
     </div>
   );
 }
