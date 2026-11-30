@@ -4,6 +4,7 @@ import express, { type NextFunction, type Request, type Response } from "express
 import { toNodeHandler } from "better-auth/node";
 import { auth } from "./auth.js";
 import { api } from "./routes.js";
+import cron from "./cron.js";
 
 const app = express();
 app.use(cors({
@@ -21,6 +22,7 @@ app.get("/", (_req, res) => {
 
 app.get("/health", (_req, res) => res.json({ status: "ok" }));
 app.use("/api", api);
+app.use("/api/cron", cron);
 
 app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
   console.error(error);

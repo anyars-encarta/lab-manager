@@ -53,9 +53,9 @@ export type SendSmsAndEmailResult = {
 
 // Use server-only env vars for secrets
 const SMS_KEY = process.env.BULKSMSGH_API_KEY;
-const SENDER_ID = process.env.BULKSMSGH_SENDER_ID;
-const SMS_BASE = process.env.BULKSMSGH_BASE_URL ?? process.env.NEXT_PUBLIC_SMS_BASE ?? "https://clientlogin.bulksmsgh.com";
-const SMS_TIMEOUT_MS = parseBoundedTimeoutMs(process.env.BULKSMSGH_TIMEOUT_MS);
+const SENDER_ID = process.env.SENDER_ID ?? process.env.BULKSMSGH_SENDER_ID;
+const SMS_BASE = process.env.SMS_BASE ?? process.env.BULKSMSGH_BASE_URL ?? process.env.NEXT_PUBLIC_SMS_BASE ?? "https://clientlogin.bulksmsgh.com";
+const SMS_TIMEOUT_MS = parseBoundedTimeoutMs(process.env.SMS_TIMEOUT_MS ?? process.env.BULKSMSGH_TIMEOUT_MS);
 const EMAIL_TIMEOUT_MS = parseBoundedTimeoutMs(process.env.RESEND_TIMEOUT_MS ?? process.env.EMAIL_TIMEOUT_MS);
 const normalizeResendEndpoint = (value?: string) => {
   const fallback = "https://api.resend.com/emails";
