@@ -4,7 +4,7 @@ import { and, asc, desc, eq, gte, ilike, lt, or, sql } from "drizzle-orm";
 import PDFDocument from "pdfkit";
 import { z } from "zod";
 import { auth } from "./auth.js";
-import { db } from "./db";
+import { db } from "./db/index.js";
 import {
   clinicians,
   facilities,
@@ -547,7 +547,7 @@ api.get("/clinicians", asyncRoute(async (req, res) => {
       .from(clinicians)
       .leftJoin(facilities, eq(clinicians.facilityId, facilities.id))
       .where(where)
-      .orderBy(asc(clinicians.name))
+      .orderBy(asc(clinicians.name), asc(clinicians.id))
       .limit(pageSize)
       .offset(offset),
     db.select({ count: sql<number>`count(*)::int` }).from(clinicians).where(where),
@@ -612,7 +612,9 @@ api.delete("/clinicians/:id", requireRole("admin"), asyncRoute(async (req, res) 
     if (!deleted) return res.status(404).json({ error: "Clinician not found" });
     res.status(204).send();
   } catch (error) {
-    const code = (error as { code?: string }).code;
+    const code =
+      (error as { code?: string }).code ??
+      (error as { cause?: { code?: string } }).cause?.code;
     if (code === "23503") {
       return res.status(409).json({ error: "Clinician is referenced by laboratory orders; deactivate this clinician instead." });
     }

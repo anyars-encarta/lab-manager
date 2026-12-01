@@ -120,13 +120,6 @@
       "when": 1796053185104,
       "tag": "0016_clinician_link_cleanup",
       "breakpoints": true
-    },
-    {
-      "idx": 14,
-      "version": "7",
-      "when": 1796113937966,
-      "tag": "0014_lean_squadron_supreme",
-      "breakpoints": true
     }
   ]
 }

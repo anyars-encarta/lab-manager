@@ -1,10 +1,8 @@
-UPDATE "lab_orders"
-SET "clinician_id" = NULL;
---> statement-breakpoint
 UPDATE "lab_orders" AS "order"
 SET "clinician_id" = "clinician"."id"
 FROM "clinicians" AS "clinician"
-WHERE trim("order"."clinician_name") = "clinician"."name"
+WHERE "order"."clinician_id" IS NULL
+  AND trim("order"."clinician_name") = "clinician"."name"
   AND "order"."facility_id" = "clinician"."facility_id"
   AND (
     SELECT count(*)

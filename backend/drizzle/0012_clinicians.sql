@@ -30,16 +30,18 @@ WITH "unambiguous_clinicians" AS (
   WHERE "clinician_name" IS NOT NULL
     AND trim("clinician_name") <> ''
   GROUP BY trim("clinician_name"), "facility_id"
-  HAVING count(*) > 0
-    AND (
-      SELECT count(DISTINCT "other"."facility_id")
-      FROM "lab_orders" AS "other"
-      WHERE trim("other"."clinician_name") = trim("lab_orders"."clinician_name")
-    ) = 1
+),
+"unambiguous_names" AS (
+  SELECT "name"
+  FROM "unambiguous_clinicians"
+  GROUP BY "name"
+  HAVING count(*) = 1
 )
 INSERT INTO "clinicians" ("name", "facility_id")
-SELECT "name", "facility_id"
-FROM "unambiguous_clinicians"
+SELECT "clinician"."name", "clinician"."facility_id"
+FROM "unambiguous_clinicians" AS "clinician"
+INNER JOIN "unambiguous_names" AS "name"
+  ON "name"."name" = "clinician"."name"
 ON CONFLICT ("name", "facility_id") DO NOTHING;
 --> statement-breakpoint
 UPDATE "lab_orders" AS "order"

@@ -85,7 +85,11 @@ const HostingRenewal = () => {
   const [pendingCheckout, setPendingCheckout] = useState<{
     reference: string;
     quantityInMonths: number;
+    amountMinor: number;
   } | null>(null);
+  const [serverPricedAmountMinor, setServerPricedAmountMinor] = useState<number | null>(null);
+  const [successfulPaymentAwaitingConfirmation, setSuccessfulPaymentAwaitingConfirmation] =
+    useState(false);
 
   const paystackPublicKey =
     (import.meta.env.VITE_PAYSTACK_PUBLIC_KEY as string | undefined) ?? "";
@@ -97,11 +101,8 @@ const HostingRenewal = () => {
 
   const monthlyDollarRate = info?.monthlyRenewalFee ? Number(info.monthlyRenewalFee) : null;
   const totalDollarAmount = monthlyDollarRate !== null ? monthlyDollarRate * quantityInMonths : null;
-  const totalCediEquivalent =
-    totalDollarAmount !== null && exchangeRate.status === "loaded"
-      ? totalDollarAmount * exchangeRate.rate
-      : null;
-  const paymentAmount = totalCediEquivalent !== null ? Number(totalCediEquivalent.toFixed(2)) : 0;
+  const serverPricedAmountGhs =
+    serverPricedAmountMinor !== null ? serverPricedAmountMinor / 100 : null;
 
   const paystackReference = useMemo(
     () => `hosting-renewal-${quantityInMonths}-${Date.now()}`,
@@ -201,22 +202,24 @@ const HostingRenewal = () => {
       setSubmitState({
         status: "success",
         endDate: payload.data?.renewal?.endDate ?? endDate,
-        totalCedi: Number(totalCediEquivalent?.toFixed(2) ?? 0),
+        totalCedi: serverPricedAmountMinor !== null
+          ? serverPricedAmountMinor / 100
+          : 0,
         paymentReference: payload.data?.paymentReference ?? null,
       });
 
       navigate("/login", { replace: true });
     },
-    [endDate, navigate, quantityInMonths, totalCediEquivalent],
+    [endDate, navigate, quantityInMonths, serverPricedAmountMinor],
   );
 
   const handlePay = useCallback(async () => {
-    if (pendingCheckout) {
+    if (successfulPaymentAwaitingConfirmation && pendingCheckout) {
       void confirmRenewal({
         reference: pendingCheckout.reference,
         transactionId: pendingCheckout.reference,
         status: "success",
-        amount: paymentAmount,
+        amount: serverPricedAmountMinor !== null ? serverPricedAmountMinor / 100 : 0,
         currency: "GHS",
       }).catch((error) => {
         setSubmitState({
@@ -231,12 +234,13 @@ const HostingRenewal = () => {
       return;
     }
 
-    if (exchangeRate.status !== "loaded" || totalCediEquivalent === null || paymentAmount <= 0) {
+    if (monthlyDollarRate === null) {
       setSubmitState({ status: "error", message: "The renewal amount is not ready yet." });
       return;
     }
 
     setSubmitState({ status: "submitting" });
+    let serverPaymentAmountGhs = 0;
     try {
       const checkoutResponse = await fetch(`${getPublicApiBase()}/public/hosting-renewal/checkout`, {
         method: "POST",
@@ -251,13 +255,23 @@ const HostingRenewal = () => {
         error?: string;
         data?: { reference?: string; amountMinor?: number };
       } | null;
-      if (!checkoutResponse.ok || !checkoutPayload?.success || !checkoutPayload.data?.reference) {
+      if (
+        !checkoutResponse.ok ||
+        !checkoutPayload?.success ||
+        !checkoutPayload.data?.reference ||
+        typeof checkoutPayload.data.amountMinor !== "number" ||
+        !Number.isInteger(checkoutPayload.data.amountMinor)
+      ) {
         throw new Error(checkoutPayload?.error || "Unable to create hosting checkout.");
       }
+      setServerPricedAmountMinor(checkoutPayload.data.amountMinor);
+      setSuccessfulPaymentAwaitingConfirmation(false);
       setPendingCheckout({
         reference: checkoutPayload.data.reference,
         quantityInMonths,
+        amountMinor: checkoutPayload.data.amountMinor,
       });
+      serverPaymentAmountGhs = checkoutPayload.data.amountMinor / 100;
     } catch (error) {
       setSubmitState({
         status: "error",
@@ -273,7 +287,7 @@ const HostingRenewal = () => {
     void openPaystackCheckout({
       key: paystackPublicKey,
       email,
-      amount: paymentAmount,
+      amount: serverPaymentAmountGhs,
       currency: "GHS",
       reference: paystackReference,
       firstname: firstName || "Business",
@@ -295,13 +309,14 @@ const HostingRenewal = () => {
           setSubmitState({ status: "error", message: "Paystack did not confirm this payment." });
           return;
         }
+        setSuccessfulPaymentAwaitingConfirmation(true);
 
         try {
           await confirmRenewal({
             reference: resolvedReference,
             transactionId: resolvedReference,
             status: response.status,
-            amount: paymentAmount,
+            amount: serverPricedAmountMinor !== null ? serverPricedAmountMinor / 100 : 0,
             currency: "GHS",
           }, paystackReference);
         } catch (error) {
@@ -327,9 +342,7 @@ const HostingRenewal = () => {
     info?.businessName,
     paystackPublicKey,
     paystackReference,
-    paymentAmount,
     quantityInMonths,
-    totalCediEquivalent,
   ]);
 
   if (infoLoading) {
@@ -453,7 +466,12 @@ const HostingRenewal = () => {
                 min={1}
                 max={36}
                 value={months}
-                onChange={(event) => setMonths(event.target.value)}
+                onChange={(event) => {
+                  setMonths(event.target.value);
+                  setPendingCheckout(null);
+                  setServerPricedAmountMinor(null);
+                  setSuccessfulPaymentAwaitingConfirmation(false);
+                }}
                 placeholder="e.g. 3"
                 required
               />
@@ -519,11 +537,9 @@ const HostingRenewal = () => {
               <div className="flex justify-between gap-4">
                 <span className="text-muted-foreground">Total (GHS)</span>
                 <span className="font-semibold text-green-700 dark:text-green-400">
-                  {totalCediEquivalent !== null
-                    ? formatCurrency(totalCediEquivalent, "GHS")
-                    : exchangeRate.status === "error"
-                      ? "Rate unavailable"
-                      : "—"}
+                  {serverPricedAmountGhs !== null
+                    ? formatCurrency(serverPricedAmountGhs, "GHS")
+                    : "Create checkout to calculate"}
                 </span>
               </div>
             </div>
@@ -551,7 +567,9 @@ const HostingRenewal = () => {
                   Opening payment gateway...
                 </span>
               ) : (
-                `Pay ${formatCurrency(paymentAmount, "GHS")} & Renew Hosting`
+                serverPricedAmountGhs !== null
+                  ? `Pay ${formatCurrency(serverPricedAmountGhs, "GHS")} & Renew Hosting`
+                  : "Pay & Renew Hosting"
               )}
             </Button>
           </form>

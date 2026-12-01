@@ -21,7 +21,7 @@
     "better-auth"
   ],
   "license": "ISC",
-  "type": "commonjs",
+  "type": "module",
   "author": "",
   "dependencies": {
     "@neondatabase/serverless": "^1.2.1",

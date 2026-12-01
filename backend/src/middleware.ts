@@ -1,7 +1,7 @@
 import type { NextFunction, Request, Response } from "express";
 import { eq } from "drizzle-orm";
 import { auth } from "./auth.js";
-import { db } from "./db";
+import { db } from "./db/index.js";
 import { users } from "./db/schema.js";
 
 export type AppUser = typeof users.$inferSelect;
