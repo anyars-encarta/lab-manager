@@ -224,7 +224,7 @@ const HostingRenewal = () => {
         reference: pendingCheckout.reference,
         transactionId: pendingCheckout.reference,
         status: "success",
-        amount: serverPricedAmountMinor !== null ? serverPricedAmountMinor / 100 : 0,
+        amount: pendingCheckout.amountMinor / 100,
         currency: "GHS",
       }).catch((error) => {
         setSubmitState({
@@ -562,7 +562,6 @@ const HostingRenewal = () => {
               className="w-full cursor-pointer"
               disabled={
                 monthlyDollarRate === null ||
-                exchangeRate.status !== "loaded" ||
                 submitState.status === "submitting"
               }
             >
