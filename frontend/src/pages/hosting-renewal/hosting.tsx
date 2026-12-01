@@ -82,6 +82,10 @@ const HostingRenewal = () => {
   const [months, setMonths] = useState("1");
   const [exchangeRate, setExchangeRate] = useState<ExchangeRateState>({ status: "idle" });
   const [submitState, setSubmitState] = useState<SubmitState>({ status: "idle" });
+  const [pendingCheckout, setPendingCheckout] = useState<{
+    reference: string;
+    quantityInMonths: number;
+  } | null>(null);
 
   const paystackPublicKey =
     (import.meta.env.VITE_PAYSTACK_PUBLIC_KEY as string | undefined) ?? "";
@@ -164,13 +168,13 @@ const HostingRenewal = () => {
       serviceCharge?: unknown;
       amount: number;
       currency: string;
-    }) => {
+    }, checkoutReference?: string) => {
       const response = await fetch(`${getPublicApiBase()}/public/hosting-renewal/confirm`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          checkoutReference: checkoutReference || pendingCheckout?.reference,
           quantityInMonths,
-          totalCediEquivalent: Number(totalCediEquivalent?.toFixed(2) ?? 0),
           payment,
         }),
       });
@@ -206,7 +210,22 @@ const HostingRenewal = () => {
     [endDate, navigate, quantityInMonths, totalCediEquivalent],
   );
 
-  const handlePay = useCallback(() => {
+  const handlePay = useCallback(async () => {
+    if (pendingCheckout) {
+      void confirmRenewal({
+        reference: pendingCheckout.reference,
+        transactionId: pendingCheckout.reference,
+        status: "success",
+        amount: paymentAmount,
+        currency: "GHS",
+      }).catch((error) => {
+        setSubmitState({
+          status: "error",
+          message: error instanceof Error ? error.message : "Unable to confirm hosting renewal.",
+        });
+      });
+      return;
+    }
     if (!paystackPublicKey) {
       setSubmitState({ status: "error", message: "Paystack public key is not configured." });
       return;
@@ -218,6 +237,34 @@ const HostingRenewal = () => {
     }
 
     setSubmitState({ status: "submitting" });
+    try {
+      const checkoutResponse = await fetch(`${getPublicApiBase()}/public/hosting-renewal/checkout`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          reference: paystackReference,
+          quantityInMonths,
+        }),
+      });
+      const checkoutPayload = await checkoutResponse.json().catch(() => null) as {
+        success?: boolean;
+        error?: string;
+        data?: { reference?: string; amountMinor?: number };
+      } | null;
+      if (!checkoutResponse.ok || !checkoutPayload?.success || !checkoutPayload.data?.reference) {
+        throw new Error(checkoutPayload?.error || "Unable to create hosting checkout.");
+      }
+      setPendingCheckout({
+        reference: checkoutPayload.data.reference,
+        quantityInMonths,
+      });
+    } catch (error) {
+      setSubmitState({
+        status: "error",
+        message: error instanceof Error ? error.message : "Unable to create hosting checkout.",
+      });
+      return;
+    }
 
     const email = info?.businessEmail || "billing@business.local";
     const [firstName, ...restName] = (info?.businessName || "Business").split(" ").filter(Boolean);
@@ -256,7 +303,7 @@ const HostingRenewal = () => {
             status: response.status,
             amount: paymentAmount,
             currency: "GHS",
-          });
+          }, paystackReference);
         } catch (error) {
           setSubmitState({
             status: "error",

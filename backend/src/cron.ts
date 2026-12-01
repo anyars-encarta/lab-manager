@@ -1,4 +1,5 @@
 import express from "express";
+import { timingSafeEqual } from "node:crypto";
 
 import {
   sendDailyBusinessReport,
@@ -8,13 +9,14 @@ import {
 const router = express.Router();
 
 const isAuthorizedCronRequest = (req: express.Request) => {
-  if (req.headers["x-vercel-cron"] === "1") return true;
-
   const secret = process.env.CRON_SECRET;
   if (!secret) return false;
 
   const header = req.headers.authorization;
-  return header === `Bearer ${secret}`;
+  if (!header?.startsWith("Bearer ")) return false;
+  const supplied = Buffer.from(header.slice(7));
+  const expected = Buffer.from(secret);
+  return supplied.length === expected.length && timingSafeEqual(supplied, expected);
 };
 
 const handleCronRequest = async (
@@ -28,7 +30,10 @@ const handleCronRequest = async (
 
   try {
     const result = await run();
-    return res.status(result.sent ? 200 : 502).json(result);
+    return res.status(result.sent ? 200 : 502).json({
+      sent: result.sent,
+      status: result.sent ? "sent" : "failed",
+    });
   } catch (error) {
     const err = error as Error;
     console.error("Cron business report failed", { message: err?.message });

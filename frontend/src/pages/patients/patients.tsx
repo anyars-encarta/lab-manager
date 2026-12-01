@@ -183,7 +183,27 @@ export function PatientsPage() {
     const lookupGeneration = generation;
     const lookupResults = await Promise.allSettled([
       fetch(`${API_URL}/api/facilities`, { credentials: "include" }),
-      fetch(`${API_URL}/api/clinicians?pageSize=100`, { credentials: "include" }),
+      (async () => {
+        const clinicians: Clinician[] = [];
+        let lookupPage = 1;
+        while (true) {
+          const response = await fetch(`${API_URL}/api/clinicians?page=${lookupPage}&pageSize=100`, { credentials: "include" });
+          if (!response.ok) throw new Error("Unable to load clinicians");
+          const payload = await response.json();
+          const rows = Array.isArray(payload.data)
+            ? payload.data
+            : Array.isArray(payload)
+              ? payload
+              : [];
+          const seen = new Set(clinicians.map((item) => item.id));
+          for (const row of rows) {
+            if (!seen.has(row.id)) clinicians.push(row);
+          }
+          if (rows.length === 0 || clinicians.length >= Number(payload.total || clinicians.length)) break;
+          lookupPage += 1;
+        }
+        return new Response(JSON.stringify(clinicians), { status: 200 });
+      })(),
       (async () => {
         const investigations: Investigation[] = [];
         let lookupPage = 1;
@@ -226,10 +246,10 @@ export function PatientsPage() {
     if (clinicianResult.status === "fulfilled" && clinicianResult.value.ok) {
       try {
         const clinicianData = await clinicianResult.value.json();
-        const rows = Array.isArray(clinicianData.data)
-          ? clinicianData.data
-          : Array.isArray(clinicianData)
-            ? clinicianData
+        const rows = Array.isArray(clinicianData)
+          ? clinicianData
+          : Array.isArray(clinicianData.data)
+            ? clinicianData.data
             : [];
         if (lookupGeneration === requestGeneration.current) {
           setClinicians(rows.filter((clinician: Clinician) => clinician.active));

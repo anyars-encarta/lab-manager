@@ -146,7 +146,7 @@ export const clinicians = pgTable("clinicians", {
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 }, (table) => [
-  uniqueIndex("clinicians_name_uidx").on(table.name),
+  uniqueIndex("clinicians_name_facility_uidx").on(table.name, table.facilityId),
   index("clinicians_active_idx").on(table.active),
   index("clinicians_facility_idx").on(table.facilityId),
 ]);
@@ -238,7 +238,7 @@ export const labOrders = pgTable("lab_orders", {
   paymentStatus: paymentStatus("payment_status").notNull().default("pending"),
   totalAmount: numeric("total_amount", { precision: 12, scale: 2 }).notNull().default("0"),
   paidAmount: numeric("paid_amount", { precision: 12, scale: 2 }).notNull().default("0"),
-  clinicianId: uuid("clinician_id").references(() => clinicians.id, { onDelete: "set null" }),
+  clinicianId: uuid("clinician_id").references(() => clinicians.id, { onDelete: "restrict" }),
   clinicianName: varchar("clinician_name", { length: 200 }),
   notes: text("notes"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
@@ -322,6 +322,7 @@ export const hostingRenewal = pgTable(
       precision: 10,
       scale: 2,
     }).notNull(),
+    paymentReference: varchar("payment_reference", { length: 100 }),
   },
   (table) => [
     check(
@@ -340,5 +341,17 @@ export const hostingRenewal = pgTable(
       "chk_hosting_renewal_dates_order",
       sql`${table.startDate} <= ${table.endDate}`,
     ),
+    uniqueIndex("hosting_renewal_payment_ref_uidx").on(table.paymentReference),
   ],
 );
+
+export const hostingRenewalCheckout = pgTable("hosting_renewal_checkout", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  reference: varchar("reference", { length: 100 }).notNull().unique(),
+  quantityInMonths: integer("quantity_in_months").notNull(),
+  amountMinor: integer("amount_minor").notNull(),
+  currency: varchar("currency", { length: 10 }).notNull().default("GHS"),
+  purpose: varchar("purpose", { length: 30 }).notNull().default("hosting_renewal"),
+  status: varchar("status", { length: 20 }).notNull().default("pending"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+});

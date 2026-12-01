@@ -21,9 +21,9 @@ app.get("/", (_req, res) => {
 });
 
 app.get("/health", (_req, res) => res.json({ status: "ok" }));
+app.use("/api/cron", cron);
 app.use("/api", publicApi);
 app.use("/api", api);
-app.use("/api/cron", cron);
 
 app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
   console.error(error);

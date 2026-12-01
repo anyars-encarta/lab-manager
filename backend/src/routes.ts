@@ -9,6 +9,7 @@ import {
   clinicians,
   facilities,
   hostingRenewal,
+  hostingRenewalCheckout,
   investigations,
   labOrders,
   laboratoryProfiles,
@@ -58,10 +59,68 @@ publicApi.get("/public/hosting-renewal/info", asyncRoute(async (_req, res) => {
   });
 }));
 
+publicApi.post("/public/hosting-renewal/checkout", asyncRoute(async (req, res) => {
+  const body = z.object({
+    reference: z.string().trim().min(1).max(100),
+    quantityInMonths: z.coerce.number().int().min(1).max(36),
+  }).parse(req.body);
+  const [profile] = await db.select({
+    monthlyRenewalFee: laboratoryProfiles.monthlyRenewalFee,
+  }).from(laboratoryProfiles).limit(1);
+  const monthlyRenewalFee = Number(profile?.monthlyRenewalFee || 0);
+  if (!(monthlyRenewalFee > 0)) {
+    return res.status(400).json({ success: false, error: "Monthly hosting renewal fee is not configured" });
+  }
+
+  const exchangeResponse = await fetch("https://api.frankfurter.dev/v2/rate/USD/GHS");
+  if (!exchangeResponse.ok) {
+    return res.status(502).json({ success: false, error: "Unable to load exchange rate" });
+  }
+  const exchangeBody = await exchangeResponse.json().catch(() => null) as { rate?: number } | null;
+  const exchangeRate = Number(exchangeBody?.rate);
+  if (!(exchangeRate > 0)) {
+    return res.status(502).json({ success: false, error: "Invalid exchange rate" });
+  }
+
+  const amountGhs = Number((monthlyRenewalFee * body.quantityInMonths * exchangeRate).toFixed(2));
+  const amountMinor = Math.round(amountGhs * 100);
+  const [checkout] = await db.insert(hostingRenewalCheckout)
+    .values({
+      reference: body.reference,
+      quantityInMonths: body.quantityInMonths,
+      amountMinor,
+      currency: "GHS",
+      purpose: "hosting_renewal",
+      status: "pending",
+    })
+    .onConflictDoUpdate({
+      target: hostingRenewalCheckout.reference,
+      set: {
+        quantityInMonths: body.quantityInMonths,
+        amountMinor,
+        currency: "GHS",
+        purpose: "hosting_renewal",
+        status: "pending",
+      },
+    })
+    .returning();
+
+  res.status(201).json({
+    success: true,
+    data: {
+      reference: checkout.reference,
+      quantityInMonths: checkout.quantityInMonths,
+      amountMinor: checkout.amountMinor,
+      amountGhs,
+      currency: "GHS",
+    },
+  });
+}));
+
 publicApi.post("/public/hosting-renewal/confirm", asyncRoute(async (req, res) => {
   const body = z.object({
+    checkoutReference: z.string().trim().min(1).optional(),
     quantityInMonths: z.coerce.number().int().min(1).max(36),
-    totalCediEquivalent: z.coerce.number().positive(),
     payment: z.object({
       reference: z.unknown().optional(),
       transactionId: z.unknown().optional(),
@@ -73,6 +132,22 @@ publicApi.post("/public/hosting-renewal/confirm", asyncRoute(async (req, res) =>
 
   const reference = String(body.payment.reference ?? body.payment.transactionId ?? "").trim();
   if (!reference) return res.status(400).json({ success: false, error: "Payment reference is required" });
+  const checkoutReference = body.checkoutReference || reference;
+  if (reference !== checkoutReference) {
+    return res.status(400).json({ success: false, error: "Payment reference does not match checkout" });
+  }
+  const [checkout] = await db.select().from(hostingRenewalCheckout)
+    .where(eq(hostingRenewalCheckout.reference, checkoutReference))
+    .limit(1);
+  if (!checkout) {
+    return res.status(400).json({ success: false, error: "Renewal checkout not found" });
+  }
+  if (checkout.quantityInMonths !== body.quantityInMonths) {
+    return res.status(400).json({ success: false, error: "Renewal quantity does not match checkout" });
+  }
+  if (checkout.purpose !== "hosting_renewal" || checkout.currency !== "GHS") {
+    return res.status(400).json({ success: false, error: "Invalid renewal checkout" });
+  }
   if (!process.env.PAYSTACK_SECRET_KEY) return res.status(503).json({ success: false, error: "Paystack is not configured" });
 
   const verifyResponse = await fetchWithTimeout(
@@ -92,8 +167,8 @@ publicApi.post("/public/hosting-renewal/confirm", asyncRoute(async (req, res) =>
   }
 
   const paidCedi = Number(verifyBody.data?.amount || 0) / 100;
-  if (!Number.isFinite(paidCedi) || paidCedi < body.totalCediEquivalent) {
-    return res.status(400).json({ success: false, error: "Verified payment amount is insufficient" });
+  if (!Number.isFinite(paidCedi) || Number(verifyBody.data?.amount || 0) !== checkout.amountMinor) {
+    return res.status(400).json({ success: false, error: "Verified payment amount does not match checkout" });
   }
 
   const [profile] = await db.select().from(laboratoryProfiles).limit(1);
@@ -102,34 +177,51 @@ publicApi.post("/public/hosting-renewal/confirm", asyncRoute(async (req, res) =>
     return res.status(400).json({ success: false, error: "Monthly hosting renewal fee is not configured" });
   }
 
-  const today = new Date();
-  const startDate = today.toISOString().slice(0, 10);
-  const currentExpiry = profile?.hostingExpiryDate
-    ? new Date(`${profile.hostingExpiryDate}T00:00:00Z`)
-    : null;
-  const start = currentExpiry && currentExpiry > today
-    ? currentExpiry
-    : today;
-  const end = new Date(start);
-  end.setUTCMonth(end.getUTCMonth() + body.quantityInMonths);
-  const endDate = end.toISOString().slice(0, 10);
   const monthlyDollarRate = monthlyRenewalFee;
   const totalDollarAmount = monthlyDollarRate * body.quantityInMonths;
 
-  await db.transaction(async (tx) => {
+  const result = await db.transaction(async (tx) => {
+    const [existingRenewal] = await tx.select({
+      id: hostingRenewal.id,
+      endDate: hostingRenewal.endDate,
+      paymentReference: hostingRenewal.paymentReference,
+    }).from(hostingRenewal)
+      .where(eq(hostingRenewal.paymentReference, reference))
+      .limit(1);
+    if (existingRenewal) {
+      return { endDate: existingRenewal.endDate, duplicate: true };
+    }
+
+    const [lockedProfile] = await tx.select()
+      .from(laboratoryProfiles)
+      .where(profile ? eq(laboratoryProfiles.id, profile.id) : sql`true`)
+      .for("update")
+      .limit(1);
+
+    const today = new Date();
+    const startDate = today.toISOString().slice(0, 10);
+    const currentExpiry = lockedProfile?.hostingExpiryDate
+      ? new Date(`${lockedProfile.hostingExpiryDate}T00:00:00Z`)
+      : null;
+    const start = currentExpiry && currentExpiry > today ? currentExpiry : today;
+    const end = new Date(start);
+    end.setUTCMonth(end.getUTCMonth() + body.quantityInMonths);
+    const endDate = end.toISOString().slice(0, 10);
+
     await tx.insert(hostingRenewal).values({
       monthlyDollarRate: monthlyDollarRate.toFixed(2),
       quantityInMonths: body.quantityInMonths,
       startDate,
       endDate,
       totalDollarAmount: totalDollarAmount.toFixed(2),
-      totalCediEquivalent: body.totalCediEquivalent.toFixed(2),
+      totalCediEquivalent: (checkout.amountMinor / 100).toFixed(2),
+      paymentReference: reference,
     });
-    if (profile) {
+    if (lockedProfile) {
       await tx.update(laboratoryProfiles).set({
         hosted: true,
         hostingExpiryDate: endDate,
-      }).where(eq(laboratoryProfiles.id, profile.id));
+      }).where(eq(laboratoryProfiles.id, lockedProfile.id));
     } else {
       await tx.insert(laboratoryProfiles).values({
         name: "Laboratory",
@@ -137,13 +229,17 @@ publicApi.post("/public/hosting-renewal/confirm", asyncRoute(async (req, res) =>
         hostingExpiryDate: endDate,
       });
     }
+    await tx.update(hostingRenewalCheckout)
+      .set({ status: "applied" })
+      .where(eq(hostingRenewalCheckout.reference, checkoutReference));
+    return { endDate, duplicate: false };
   });
 
   res.json({
     success: true,
     data: {
       paymentReference: reference,
-      renewal: { endDate },
+      renewal: { endDate: result.endDate },
     },
   });
 }));
@@ -511,9 +607,17 @@ api.patch("/clinicians/:id", requireRole("admin"), asyncRoute(async (req, res) =
 }));
 
 api.delete("/clinicians/:id", requireRole("admin"), asyncRoute(async (req, res) => {
-  const [deleted] = await db.delete(clinicians).where(eq(clinicians.id, String(req.params.id))).returning();
-  if (!deleted) return res.status(404).json({ error: "Clinician not found" });
-  res.status(204).send();
+  try {
+    const [deleted] = await db.delete(clinicians).where(eq(clinicians.id, String(req.params.id))).returning();
+    if (!deleted) return res.status(404).json({ error: "Clinician not found" });
+    res.status(204).send();
+  } catch (error) {
+    const code = (error as { code?: string }).code;
+    if (code === "23503") {
+      return res.status(409).json({ error: "Clinician is referenced by laboratory orders; deactivate this clinician instead." });
+    }
+    throw error;
+  }
 }));
 
 api.get("/laboratory-profile", asyncRoute(async (_req, res) => {

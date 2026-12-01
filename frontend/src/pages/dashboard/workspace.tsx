@@ -265,22 +265,41 @@ export function LaboratoryWorkspace({ section }: Props) {
               return investigations;
             })(),
             fetch(`${API_URL}/api/patients`, { credentials: "include" }),
-            fetch(`${API_URL}/api/clinicians?pageSize=100`, { credentials: "include" }),
+            (async () => {
+              const clinicians: any[] = [];
+              let page = 1;
+              while (true) {
+                const response = await fetch(`${API_URL}/api/clinicians?page=${page}&pageSize=100`, { credentials: "include" });
+                if (!response.ok) throw new Error("Unable to load clinicians");
+                const payload = await response.json();
+                const rows = Array.isArray(payload.data)
+                  ? payload.data
+                  : Array.isArray(payload)
+                    ? payload
+                    : [];
+                const seen = new Set(clinicians.map((item) => item.id));
+                for (const row of rows) {
+                  if (!seen.has(row.id)) clinicians.push(row);
+                }
+                if (rows.length === 0 || clinicians.length >= Number(payload.total || clinicians.length)) break;
+                page += 1;
+              }
+              return clinicians;
+            })(),
           ]);
           if (!patientResponse.ok) throw new Error("Unable to load patients");
-          if (!clinicianResponse.ok) throw new Error("Unable to load clinicians");
           const [investigationsData, patientsData] = await Promise.all([
             investigationResponse,
             patientResponse.json(),
           ]);
-          const cliniciansData = await clinicianResponse.json();
+          const cliniciansData = await clinicianResponse;
           if (generation === requestGeneration.current) {
             setInvestigations(
               Array.isArray(investigationsData) ? investigationsData : [],
             );
             setPatients(Array.isArray(patientsData) ? patientsData : []);
             setClinicians(
-              (Array.isArray(cliniciansData.data) ? cliniciansData.data : []).filter((clinician: any) => clinician.active),
+              cliniciansData.filter((clinician: any) => clinician.active),
             );
           }
         } catch (error) {
@@ -733,11 +752,12 @@ export function LaboratoryWorkspace({ section }: Props) {
 
   const openResults = async (order: any, preserveUnsaved = false) => {
     const generation = ++resultRequestGeneration.current;
-    if (!preserveUnsaved) {
+    const ownsResultsLoading = !preserveUnsaved;
+    if (ownsResultsLoading) {
       setOrderActionLoading((current) => ({ ...current, [order.id]: "results" }));
     }
     setResultError("");
-    if (!preserveUnsaved) {
+    if (ownsResultsLoading) {
       setResultDraft({});
       resultDraftRef.current = {};
       setResultOrder(null);
@@ -769,23 +789,19 @@ export function LaboratoryWorkspace({ section }: Props) {
       resultDraftRef.current = draft;
       setResultDraft(draft);
       setResultOrder(detailed);
-      if (!preserveUnsaved) {
-        setOrderActionLoading((current) => {
-          const next = { ...current };
-          delete next[order.id];
-          return next;
-        });
-      }
     } catch (error) {
-      if (generation !== resultRequestGeneration.current) return;
-      if (!preserveUnsaved) {
+      if (generation === resultRequestGeneration.current) {
+        toast.error(error instanceof Error ? error.message : "Unable to open result capture");
+      }
+    } finally {
+      if (ownsResultsLoading && generation === resultRequestGeneration.current) {
         setOrderActionLoading((current) => {
+          if (current[order.id] !== "results") return current;
           const next = { ...current };
           delete next[order.id];
           return next;
         });
       }
-      toast.error(error instanceof Error ? error.message : "Unable to open result capture");
     }
   };
 
