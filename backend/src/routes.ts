@@ -345,7 +345,11 @@ const readLimitedImage = async (url: string, maxBytes = 5 * 1024 * 1024) => {
 api.get("/me", (req, res) => res.json({ user: req.appUser }));
 
 api.get("/users", requireRole("admin"), asyncRoute(async (_req, res) => {
-  res.json(await db.select().from(users).orderBy(asc(users.name)));
+  const rows = await db.select()
+    .from(users)
+    .where(sql`lower(${users.email}) != 'admin@encarta.local'`)
+    .orderBy(asc(users.name));
+  res.json(rows);
 }));
 
 api.get("/users/:id", requireRole("admin"), asyncRoute(async (req, res) => {

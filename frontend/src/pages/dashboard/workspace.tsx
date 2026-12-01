@@ -214,7 +214,13 @@ export function LaboratoryWorkspace({ section }: Props) {
         setRows(Array.isArray(data.data) ? data.data : []);
         setOrderTotal(Number(data.total || 0));
       } else {
-        setRows(Array.isArray(data) ? data : data ? [data] : []);
+        setRows(
+          (Array.isArray(data) ? data : data ? [data] : []).filter(
+            (row: any) =>
+              section !== "users" ||
+              String(row?.email || "").toLowerCase() !== "admin@encarta.local",
+          ),
+        );
       }
       if (section !== "facilities") {
         try {
