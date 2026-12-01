@@ -103,6 +103,11 @@ const HostingRenewal = () => {
   const totalDollarAmount = monthlyDollarRate !== null ? monthlyDollarRate * quantityInMonths : null;
   const serverPricedAmountGhs =
     serverPricedAmountMinor !== null ? serverPricedAmountMinor / 100 : null;
+  const previewAmountGhs =
+    serverPricedAmountGhs ??
+    (totalDollarAmount !== null && exchangeRate.status === "loaded"
+      ? totalDollarAmount * exchangeRate.rate
+      : null);
 
   const paystackReference = useMemo(
     () => `hosting-renewal-${quantityInMonths}-${Date.now()}`,
@@ -537,9 +542,9 @@ const HostingRenewal = () => {
               <div className="flex justify-between gap-4">
                 <span className="text-muted-foreground">Total (GHS)</span>
                 <span className="font-semibold text-green-700 dark:text-green-400">
-                  {serverPricedAmountGhs !== null
-                    ? formatCurrency(serverPricedAmountGhs, "GHS")
-                    : "Create checkout to calculate"}
+                  {previewAmountGhs !== null
+                    ? formatCurrency(previewAmountGhs, "GHS")
+                    : "Calculating..."}
                 </span>
               </div>
             </div>
@@ -567,8 +572,8 @@ const HostingRenewal = () => {
                   Opening payment gateway...
                 </span>
               ) : (
-                serverPricedAmountGhs !== null
-                  ? `Pay ${formatCurrency(serverPricedAmountGhs, "GHS")} & Renew Hosting`
+                previewAmountGhs !== null
+                  ? `Pay ${formatCurrency(previewAmountGhs, "GHS")} & Renew Hosting`
                   : "Pay & Renew Hosting"
               )}
             </Button>

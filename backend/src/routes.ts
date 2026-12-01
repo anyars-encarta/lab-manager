@@ -712,7 +712,7 @@ api.put("/laboratory-profile", requireRole("admin"), asyncRoute(async (req, res)
     slogan: z.string().nullable().optional(),
     currency: z.string().min(3).max(10).optional(),
     preAuthorizationCodes: z.string().nullable().optional(),
-  }).parse(req.body);
+  }).strip().parse(req.body);
   const values = {
     name: body.name,
     logoUrl: body.logoUrl || null,
