@@ -18,7 +18,7 @@ const emptyProfile = {
   email: "",
   slogan: "",
   currency: "GHS",
-  preAuthorizationCodes: "",
+  preAuthorizationCodes: ""
 };
 
 export function LaboratoryProfilePage() {
@@ -41,7 +41,7 @@ export function LaboratoryProfilePage() {
             email: profile.email || "",
             slogan: profile.slogan || "",
             currency: profile.currency || "GHS",
-            preAuthorizationCodes: profile.preAuthorizationCodes || "",
+            preAuthorizationCodes: profile.preAuthorizationCodes || ""
           });
         }
       })

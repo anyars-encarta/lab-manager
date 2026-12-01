@@ -30,6 +30,8 @@ import { PatientsPage } from "./pages/patients/patients";
 import { ReferringFacilitiesPage } from "./pages/facilities/referring-facilities";
 import { LaboratoryProfilePage } from "./pages/setup/laboratory-profile";
 import { CliniciansPage } from "./pages/clinicians/clinicians";
+import HostingRenewal from "./pages/hosting-renewal/hosting";
+import HostingCriticalInfoModal from "./components/HostingCriticalInfoModal";
 import { InvestigationsPage } from "./pages/investigations/investigations";
 import { ReportsPage } from "./pages/reports/reports";
 import { Login } from "./pages/login";
@@ -148,11 +150,15 @@ function App() {
             >
               <Routes>
                 <Route path="/login" element={<Login />} />
+                <Route path="/hosting-renewal" element={<HostingRenewal />} />
                 <Route
                   element={
                     <Authenticated key="lab-dashboard" redirectOnFail="/login">
                       <Layout>
-                        <Outlet />
+                        <>
+                          <HostingCriticalInfoModal />
+                          <Outlet />
+                        </>
                       </Layout>
                     </Authenticated>
                   }

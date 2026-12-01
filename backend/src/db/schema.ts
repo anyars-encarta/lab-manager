@@ -1,4 +1,6 @@
 import { sql } from "drizzle-orm";
+import { date } from "drizzle-orm/pg-core";
+import { serial } from "drizzle-orm/pg-core";
 import {
   boolean,
   check,
@@ -125,6 +127,12 @@ export const laboratoryProfiles = pgTable("laboratory_profiles", {
   slogan: text("slogan"),
   currency: varchar("currency", { length: 10 }).notNull().default("GHS"),
   preAuthorizationCodes: text("pre_authorization_codes"),
+  hosted: boolean("hosted").notNull().default(false),
+  hostingExpiryDate: date("hosting_expiry_date"),
+  monthlyRenewalFee: numeric("monthly_renewal_fee", {
+      precision: 10,
+      scale: 2,
+    }),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
 
@@ -294,3 +302,43 @@ export const nhiaClaims = pgTable("nhia_claims", {
   createdBy: text("created_by").notNull().references(() => users.id),
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });
+
+export const hostingRenewal = pgTable(
+  "hosting_renewal",
+  {
+    id: serial("id").primaryKey(),
+    monthlyDollarRate: numeric("monthly_dollar_rate", {
+      precision: 10,
+      scale: 2,
+    }).notNull(),
+    quantityInMonths: integer("quantity_in_months").notNull(),
+    startDate: date("start_date").notNull(),
+    endDate: date("end_date").notNull(),
+    totalDollarAmount: numeric("total_dollar_amount", {
+      precision: 10,
+      scale: 2,
+    }).notNull(),
+    totalCediEquivalent: numeric("total_cedi_equivalent", {
+      precision: 10,
+      scale: 2,
+    }).notNull(),
+  },
+  (table) => [
+    check(
+      "chk_hosting_renewal_monthly_nonnegative",
+      sql`${table.monthlyDollarRate} >= 0`,
+    ),
+    check(
+      "chk_hosting_renewal_quantity_positive",
+      sql`${table.quantityInMonths} >= 1`,
+    ),
+    check(
+      "chk_hosting_renewal_totals_nonnegative",
+      sql`${table.totalDollarAmount} >= 0 and ${table.totalCediEquivalent} >= 0`,
+    ),
+    check(
+      "chk_hosting_renewal_dates_order",
+      sql`${table.startDate} <= ${table.endDate}`,
+    ),
+  ],
+);

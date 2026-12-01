@@ -8,6 +8,7 @@ import { db } from "./db";
 import {
   clinicians,
   facilities,
+  hostingRenewal,
   investigations,
   labOrders,
   laboratoryProfiles,
@@ -24,12 +25,128 @@ import { requireAuth, requireRole } from "./middleware.js";
 import { sendEmail } from "./lib/sms.js";
 
 export const api = Router();
-api.use(requireAuth);
+export const publicApi = Router();
 
 const asyncRoute = (handler: (req: Request, res: Response) => Promise<unknown>) =>
   (req: Request, res: Response, next: (error?: unknown) => void) => {
     Promise.resolve(handler(req, res)).catch(next);
   };
+
+api.use(requireAuth);
+
+publicApi.get("/public/hosting-renewal/info", asyncRoute(async (_req, res) => {
+  const [profile] = await db.select({
+    name: laboratoryProfiles.name,
+    logoUrl: laboratoryProfiles.logoUrl,
+    email: laboratoryProfiles.email,
+    hosted: laboratoryProfiles.hosted,
+    hostingExpiryDate: laboratoryProfiles.hostingExpiryDate,
+    monthlyRenewalFee: laboratoryProfiles.monthlyRenewalFee,
+  }).from(laboratoryProfiles).limit(1);
+  const monthlyRenewalFee = profile?.monthlyRenewalFee || null;
+
+  res.json({
+    success: true,
+    data: {
+      businessName: profile?.name || "Laboratory",
+      businessLogo: profile?.logoUrl || null,
+      businessEmail: profile?.email || null,
+      monthlyRenewalFee,
+      hosted: profile?.hosted ?? false,
+      hostingExpiryDate: profile?.hostingExpiryDate || null,
+    },
+  });
+}));
+
+publicApi.post("/public/hosting-renewal/confirm", asyncRoute(async (req, res) => {
+  const body = z.object({
+    quantityInMonths: z.coerce.number().int().min(1).max(36),
+    totalCediEquivalent: z.coerce.number().positive(),
+    payment: z.object({
+      reference: z.unknown().optional(),
+      transactionId: z.unknown().optional(),
+      status: z.unknown().optional(),
+      amount: z.coerce.number().positive(),
+      currency: z.string(),
+    }),
+  }).parse(req.body);
+
+  const reference = String(body.payment.reference ?? body.payment.transactionId ?? "").trim();
+  if (!reference) return res.status(400).json({ success: false, error: "Payment reference is required" });
+  if (!process.env.PAYSTACK_SECRET_KEY) return res.status(503).json({ success: false, error: "Paystack is not configured" });
+
+  const verifyResponse = await fetchWithTimeout(
+    `https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`,
+    { headers: { Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY}` } },
+  );
+  const verifyBody = await verifyResponse.json().catch(() => null) as {
+    status?: boolean;
+    data?: {
+      status?: string;
+      amount?: number;
+      currency?: string;
+    };
+  } | null;
+  if (!verifyResponse.ok || !verifyBody?.status || verifyBody.data?.status !== "success") {
+    return res.status(400).json({ success: false, error: "Paystack payment could not be verified" });
+  }
+
+  const paidCedi = Number(verifyBody.data?.amount || 0) / 100;
+  if (!Number.isFinite(paidCedi) || paidCedi < body.totalCediEquivalent) {
+    return res.status(400).json({ success: false, error: "Verified payment amount is insufficient" });
+  }
+
+  const [profile] = await db.select().from(laboratoryProfiles).limit(1);
+  const monthlyRenewalFee = Number(profile?.monthlyRenewalFee || 0);
+  if (!(monthlyRenewalFee > 0)) {
+    return res.status(400).json({ success: false, error: "Monthly hosting renewal fee is not configured" });
+  }
+
+  const today = new Date();
+  const startDate = today.toISOString().slice(0, 10);
+  const currentExpiry = profile?.hostingExpiryDate
+    ? new Date(`${profile.hostingExpiryDate}T00:00:00Z`)
+    : null;
+  const start = currentExpiry && currentExpiry > today
+    ? currentExpiry
+    : today;
+  const end = new Date(start);
+  end.setUTCMonth(end.getUTCMonth() + body.quantityInMonths);
+  const endDate = end.toISOString().slice(0, 10);
+  const monthlyDollarRate = monthlyRenewalFee;
+  const totalDollarAmount = monthlyDollarRate * body.quantityInMonths;
+
+  await db.transaction(async (tx) => {
+    await tx.insert(hostingRenewal).values({
+      monthlyDollarRate: monthlyDollarRate.toFixed(2),
+      quantityInMonths: body.quantityInMonths,
+      startDate,
+      endDate,
+      totalDollarAmount: totalDollarAmount.toFixed(2),
+      totalCediEquivalent: body.totalCediEquivalent.toFixed(2),
+    });
+    if (profile) {
+      await tx.update(laboratoryProfiles).set({
+        hosted: true,
+        hostingExpiryDate: endDate,
+      }).where(eq(laboratoryProfiles.id, profile.id));
+    } else {
+      await tx.insert(laboratoryProfiles).values({
+        name: "Laboratory",
+        hosted: true,
+        hostingExpiryDate: endDate,
+      });
+    }
+  });
+
+  res.json({
+    success: true,
+    data: {
+      paymentReference: reference,
+      renewal: { endDate },
+    },
+  });
+}));
 
 const numberValue = (value: unknown) => Number(value ?? 0);
 const coveredInvestigationCost = (item: typeof investigations.$inferSelect) =>
@@ -498,7 +615,7 @@ api.put("/laboratory-profile", requireRole("admin"), asyncRoute(async (req, res)
     email: body.email || null,
     slogan: body.slogan || null,
     currency: body.currency || "GHS",
-    preAuthorizationCodes: body.preAuthorizationCodes?.trim() || null,
+    preAuthorizationCodes: body.preAuthorizationCodes?.trim() || null
   };
   const existing = (await db.select().from(laboratoryProfiles).limit(1))[0];
   const [saved] = existing
