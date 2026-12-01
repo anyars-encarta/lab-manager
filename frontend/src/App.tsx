@@ -144,7 +144,7 @@ function App() {
               options={{
                 syncWithLocation: true,
                 warnWhenUnsavedChanges: true,
-                title: { text: "Encarta", icon: <FlaskConical /> },
+                title: { text: "Encarta Lab Manager", icon: <FlaskConical /> },
                 projectId: "PzJ7xv-V7qSg0-jCeiFi",
               }}
             >
