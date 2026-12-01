@@ -8,6 +8,7 @@ CREATE TABLE IF NOT EXISTS "hosting_renewal_checkout" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
 	"reference" varchar(100) NOT NULL,
 	"quantity_in_months" integer NOT NULL,
+	"monthly_dollar_rate" numeric(10, 2) NOT NULL,
 	"amount_minor" integer NOT NULL,
 	"currency" varchar(10) DEFAULT 'GHS' NOT NULL,
 	"purpose" varchar(30) DEFAULT 'hosting_renewal' NOT NULL,

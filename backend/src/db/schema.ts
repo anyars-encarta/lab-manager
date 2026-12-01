@@ -349,6 +349,10 @@ export const hostingRenewalCheckout = pgTable("hosting_renewal_checkout", {
   id: uuid("id").primaryKey().defaultRandom(),
   reference: varchar("reference", { length: 100 }).notNull().unique(),
   quantityInMonths: integer("quantity_in_months").notNull(),
+  monthlyDollarRate: numeric("monthly_dollar_rate", {
+    precision: 10,
+    scale: 2,
+  }).notNull(),
   amountMinor: integer("amount_minor").notNull(),
   currency: varchar("currency", { length: 10 }).notNull().default("GHS"),
   purpose: varchar("purpose", { length: 30 }).notNull().default("hosting_renewal"),

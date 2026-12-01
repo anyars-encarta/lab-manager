@@ -88,6 +88,7 @@ publicApi.post("/public/hosting-renewal/checkout", asyncRoute(async (req, res) =
     .values({
       reference: body.reference,
       quantityInMonths: body.quantityInMonths,
+      monthlyDollarRate: monthlyRenewalFee.toFixed(2),
       amountMinor,
       currency: "GHS",
       purpose: "hosting_renewal",
@@ -97,6 +98,7 @@ publicApi.post("/public/hosting-renewal/checkout", asyncRoute(async (req, res) =
       target: hostingRenewalCheckout.reference,
       set: {
         quantityInMonths: body.quantityInMonths,
+        monthlyDollarRate: monthlyRenewalFee.toFixed(2),
         amountMinor,
         currency: "GHS",
         purpose: "hosting_renewal",
@@ -172,12 +174,10 @@ publicApi.post("/public/hosting-renewal/confirm", asyncRoute(async (req, res) =>
   }
 
   const [profile] = await db.select().from(laboratoryProfiles).limit(1);
-  const monthlyRenewalFee = Number(profile?.monthlyRenewalFee || 0);
-  if (!(monthlyRenewalFee > 0)) {
-    return res.status(400).json({ success: false, error: "Monthly hosting renewal fee is not configured" });
+  const monthlyDollarRate = Number(checkout.monthlyDollarRate);
+  if (!(monthlyDollarRate > 0)) {
+    return res.status(400).json({ success: false, error: "Checkout monthly fee is invalid" });
   }
-
-  const monthlyDollarRate = monthlyRenewalFee;
   const totalDollarAmount = monthlyDollarRate * body.quantityInMonths;
 
   const result = await db.transaction(async (tx) => {
