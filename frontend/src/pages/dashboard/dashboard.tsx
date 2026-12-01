@@ -175,7 +175,7 @@ export function Dashboard() {
             <CardTitle className="text-base">Orders and revenue</CardTitle>
             <CardDescription>Daily laboratory activity for the last 30 days</CardDescription>
           </CardHeader>
-          <CardContent className="h-[300px]">
+          <CardContent className="h-75">
             {!dashboardLoaded ? (
               <div className="grid h-full place-items-center text-sm text-muted-foreground">Loading chart...</div>
             ) : dashboard?.daily.length ? (
@@ -202,7 +202,7 @@ export function Dashboard() {
             <CardTitle className="text-base">Order status</CardTitle>
             <CardDescription>Current 30-day workflow mix</CardDescription>
           </CardHeader>
-          <CardContent className="h-[300px]">
+          <CardContent className="h-75">
             {!dashboardLoaded ? (
               <div className="grid h-full place-items-center text-sm text-muted-foreground">Loading chart...</div>
             ) : dashboard?.statusBreakdown.length ? (
@@ -230,7 +230,7 @@ export function Dashboard() {
             <CardTitle className="text-base">Top investigations</CardTitle>
             <CardDescription>Most requested tests in the last 30 days</CardDescription>
           </CardHeader>
-          <CardContent className="h-[300px]">
+          <CardContent className="h-75">
             {!dashboardLoaded ? (
               <div className="grid h-full place-items-center text-sm text-muted-foreground">Loading chart...</div>
             ) : dashboard?.topInvestigations.length ? (
@@ -254,7 +254,7 @@ export function Dashboard() {
             <CardTitle className="text-base">Payments by method</CardTitle>
             <CardDescription>Revenue distribution for the last 30 days</CardDescription>
           </CardHeader>
-          <CardContent className="h-[300px]">
+          <CardContent className="h-75">
             {!dashboardLoaded ? (
               <div className="grid h-full place-items-center text-sm text-muted-foreground">Loading chart...</div>
             ) : dashboard?.paymentBreakdown.length ? (
