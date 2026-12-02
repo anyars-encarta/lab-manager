@@ -1,8 +1,12 @@
 {
   "rewrites": [
     {
+      "source": "/api/proxy",
+      "destination": "/api/proxy"
+    },
+    {
       "source": "/api/:path*",
-      "destination": "https://st-paul-medical-backend.vercel.app/api/:path*"
+      "destination": "/api/proxy?path=:path*"
     },
     {
       "source": "/(.*)",
