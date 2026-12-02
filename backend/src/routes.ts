@@ -172,11 +172,12 @@ publicApi.post("/public/hosting-renewal/confirm", asyncRoute(async (req, res) =>
   if (checkout.purpose !== "hosting_renewal" || checkout.currency !== "GHS") {
     return res.status(400).json({ success: false, error: "Invalid renewal checkout" });
   }
-  if (!process.env.PAYSTACK_SECRET_KEY) return res.status(503).json({ success: false, error: "Paystack is not configured" });
+  if (!PAYSTACK_MAIN_SECRET_KEY) return res.status(503).json({ success: false, error: "Paystack is not configured" });
 
   const verifyResponse = await fetchWithTimeout(
     `https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`,
-    { headers: { Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY}` } },
+    { headers: { Authorization: `Bearer ${PAYSTACK_MAIN_SECRET_KEY}` } },
+    PAYSTACK_MAIN_VERIFY_TIMEOUT_MS,
   );
   const verifyBody = await verifyResponse.json().catch(() => null) as {
     status?: boolean;
@@ -326,6 +327,18 @@ const prefixNumber = (prefix: string) => {
   const date = new Date().toISOString().slice(0, 10).replace(/-/g, "");
   return `${prefix}-${date}-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
 };
+
+const parseVerifyTimeoutMs = (value: string | undefined, fallbackMs = 10_000) => {
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed <= 0) return fallbackMs;
+  return Math.round(parsed);
+};
+
+const PAYSTACK_MAIN_SECRET_KEY = process.env.PAYSTACK_SECRET_KEY || "";
+const PAYSTACK_BUSINESS_SECRET_KEY = process.env.PAYSTACK_BUSINESS_SECRET_KEY || "";
+const PAYSTACK_BUSINESS_PUBLIC_KEY = process.env.PAYSTACK_BUSINESS_PUBLIC_KEY || "";
+const PAYSTACK_MAIN_VERIFY_TIMEOUT_MS = parseVerifyTimeoutMs(process.env.PAYSTACK_VERIFY_TIMEOUT_MS);
+const PAYSTACK_BUSINESS_VERIFY_TIMEOUT_MS = parseVerifyTimeoutMs(process.env.PAYSTACK_BUSINESS_VERIFY_TIMEOUT_MS);
 
 const fetchWithTimeout = async (
   url: string,
@@ -1396,7 +1409,7 @@ api.get("/orders/:id", asyncRoute(async (req, res) => {
 
 api.get("/payments/paystack/config", requireRole("admin", "account"), asyncRoute(async (_req, res) => {
   res.json({
-    publicKey: process.env.PAYSTACK_PUBLIC_KEY || "",
+    publicKey: PAYSTACK_BUSINESS_PUBLIC_KEY,
   });
 }));
 
@@ -1411,10 +1424,11 @@ api.post("/orders/:id/payments", requireRole("admin", "account"), asyncRoute(asy
 
   if (body.method === "mobile_money") {
     if (!body.reference) return res.status(400).json({ error: "Paystack payment reference is required" });
-    if (!process.env.PAYSTACK_SECRET_KEY) return res.status(500).json({ error: "Paystack is not configured" });
+    if (!PAYSTACK_BUSINESS_SECRET_KEY) return res.status(500).json({ error: "Paystack is not configured" });
     const verifyResponse = await fetchWithTimeout(
       `https://api.paystack.co/transaction/verify/${encodeURIComponent(body.reference)}`,
-      { headers: { Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY}` } },
+      { headers: { Authorization: `Bearer ${PAYSTACK_BUSINESS_SECRET_KEY}` } },
+      PAYSTACK_BUSINESS_VERIFY_TIMEOUT_MS,
     );
     const verifyBody = await verifyResponse.json().catch(() => null) as {
       status?: boolean;
