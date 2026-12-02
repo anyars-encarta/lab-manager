@@ -60,7 +60,7 @@ import {
 import { toast } from "sonner";
 import { DataTablePagination } from "@/components/refine-ui/data-table/data-table-pagination";
 
-const API_URL = import.meta.env.VITE_API_URL || "http://localhost:8000";
+import { API_URL } from "@/providers/constants";
 
 type Facility = { id: string; name: string; code?: string };
 type Clinician = { id: string; name: string; phone?: string; email?: string; active: boolean };

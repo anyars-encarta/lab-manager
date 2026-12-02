@@ -1,11 +1,6 @@
 const normalizeBaseUrl = (value: string) => value.trim().replace(/\/+$/, "");
 
 const resolveApiBaseUrl = () => {
-  // In production, use same-origin requests so Vercel rewrites keep auth cookies first-party.
-  if (import.meta.env.PROD && typeof window !== "undefined") {
-    return normalizeBaseUrl(window.location.origin);
-  }
-
   const rawBaseUrl = import.meta.env.VITE_API_URL?.trim();
   return rawBaseUrl && rawBaseUrl.length > 0 ? normalizeBaseUrl(rawBaseUrl) : "";
 };
