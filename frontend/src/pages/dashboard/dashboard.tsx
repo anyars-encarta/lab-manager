@@ -9,6 +9,7 @@ import {
   FlaskConical,
   HeartPulse,
   Microscope,
+  MessageSquareText,
   ShieldCheck,
   Users,
 } from "lucide-react";
@@ -72,6 +73,8 @@ export function Dashboard() {
   const [ordersLoaded, setOrdersLoaded] = useState(false);
   const [summaryError, setSummaryError] = useState("");
   const [ordersError, setOrdersError] = useState("");
+  const [smsBalance, setSmsBalance] = useState<string | number | null>(null);
+  const [smsBalanceError, setSmsBalanceError] = useState("");
   const dashboardGeneration = useRef(0);
   const ordersGeneration = useRef(0);
 
@@ -133,6 +136,19 @@ export function Dashboard() {
   useEffect(() => {
     void loadSummary();
     void loadOrders();
+    const loadSmsBalance = async () => {
+      setSmsBalanceError("");
+      try {
+        const response = await fetch(`${API_URL}/api/sms/balance`, { credentials: "include" });
+        const payload = await response.json().catch(() => null);
+        if (!response.ok) throw new Error(payload?.message || "Unable to load SMS balance");
+        setSmsBalance(payload?.balance ?? null);
+      } catch (error) {
+        setSmsBalance(null);
+        setSmsBalanceError(error instanceof Error ? error.message : "Unable to load SMS balance");
+      }
+    };
+    void loadSmsBalance();
   }, []);
 
   const cards = [
@@ -145,6 +161,18 @@ export function Dashboard() {
     { title: "Revenue collected", value: dashboard?.kpis ? `GH₵ ${Number(dashboard.kpis.payments).toLocaleString(undefined, { maximumFractionDigits: 2 })}` : "—", detail: "Payments received in 30 days", icon: Banknote, color: "text-violet-600", bg: "bg-violet-50 dark:bg-violet-950/30" },
     { title: "Outstanding balance", value: dashboard?.kpis ? `GH₵ ${Number(dashboard.kpis.outstanding).toLocaleString(undefined, { maximumFractionDigits: 2 })}` : "—", detail: "Unpaid order balances", icon: CreditCard, color: "text-rose-600", bg: "bg-rose-50 dark:bg-rose-950/30" },
     { title: "Result entries", value: dashboard?.kpis?.resultEntries ?? "—", detail: "Entered in 30 days", icon: HeartPulse, color: "text-fuchsia-600", bg: "bg-fuchsia-50 dark:bg-fuchsia-950/30" },
+    {
+      title: "SMS balance",
+      value: smsBalance !== null
+        ? String(smsBalance)
+        : smsBalanceError
+          ? "Unavailable"
+          : "Loading...",
+      detail: smsBalanceError || "Available provider credits",
+      icon: MessageSquareText,
+      color: "text-teal-600",
+      bg: "bg-teal-50 dark:bg-teal-950/30",
+    },
   ];
 
   return (

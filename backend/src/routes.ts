@@ -23,7 +23,7 @@ import {
   users,
 } from "./db/schema.js";
 import { requireAuth, requireRole } from "./middleware.js";
-import { sendEmail } from "./lib/sms.js";
+import { getSmsBalance, sendEmail } from "./lib/sms.js";
 
 export const api = Router();
 export const publicApi = Router();
@@ -375,6 +375,21 @@ const readLimitedImage = async (url: string, maxBytes = 5 * 1024 * 1024) => {
 };
 
 api.get("/me", (req, res) => res.json({ user: req.appUser }));
+
+api.get("/sms/balance", asyncRoute(async (_req, res) => {
+  const result = await getSmsBalance();
+  if (!result.success) {
+    return res.status(502).json({
+      success: false,
+      balance: null,
+      message: result.message || "Unable to fetch SMS balance",
+    });
+  }
+  res.json({
+    success: true,
+    balance: result.balance ?? null,
+  });
+}));
 
 api.get("/users", requireRole("admin"), asyncRoute(async (_req, res) => {
   const rows = await db.select()
