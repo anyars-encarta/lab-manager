@@ -4,9 +4,12 @@ import { and, asc, desc, eq, gte, ilike, lt, or, sql } from "drizzle-orm";
 import PDFDocument from "pdfkit";
 import { z } from "zod";
 import { auth } from "./auth.js";
-import { db } from "./db";
+import { db } from "./db/index.js";
 import {
+  clinicians,
   facilities,
+  hostingRenewal,
+  hostingRenewalCheckout,
   investigations,
   labOrders,
   laboratoryProfiles,
@@ -20,14 +23,258 @@ import {
   users,
 } from "./db/schema.js";
 import { requireAuth, requireRole } from "./middleware.js";
+import { sendEmail } from "./lib/sms.js";
 
 export const api = Router();
-api.use(requireAuth);
+export const publicApi = Router();
 
 const asyncRoute = (handler: (req: Request, res: Response) => Promise<unknown>) =>
   (req: Request, res: Response, next: (error?: unknown) => void) => {
     Promise.resolve(handler(req, res)).catch(next);
   };
+
+api.use(requireAuth);
+
+publicApi.get("/public/hosting-renewal/info", asyncRoute(async (_req, res) => {
+  const [profile] = await db.select({
+    name: laboratoryProfiles.name,
+    logoUrl: laboratoryProfiles.logoUrl,
+    email: laboratoryProfiles.email,
+    hosted: laboratoryProfiles.hosted,
+    hostingExpiryDate: laboratoryProfiles.hostingExpiryDate,
+    monthlyRenewalFee: laboratoryProfiles.monthlyRenewalFee,
+  }).from(laboratoryProfiles).limit(1);
+  const monthlyRenewalFee = profile?.monthlyRenewalFee || null;
+
+  res.json({
+    success: true,
+    data: {
+      businessName: profile?.name || "Laboratory",
+      businessLogo: profile?.logoUrl || null,
+      businessEmail: profile?.email || null,
+      monthlyRenewalFee,
+      hosted: profile?.hosted ?? false,
+      hostingExpiryDate: profile?.hostingExpiryDate || null,
+    },
+  });
+}));
+
+publicApi.post("/public/hosting-renewal/checkout", asyncRoute(async (req, res) => {
+  const body = z.object({
+    reference: z.string().trim().min(1).max(100),
+    quantityInMonths: z.coerce.number().int().min(1).max(36),
+  }).parse(req.body);
+  const [profile] = await db.select({
+    monthlyRenewalFee: laboratoryProfiles.monthlyRenewalFee,
+  }).from(laboratoryProfiles).limit(1);
+  const monthlyRenewalFee = Number(profile?.monthlyRenewalFee || 0);
+  if (!(monthlyRenewalFee > 0)) {
+    return res.status(400).json({ success: false, error: "Monthly hosting renewal fee is not configured" });
+  }
+
+  const exchangeResponse = await fetch("https://api.frankfurter.dev/v2/rate/USD/GHS");
+  if (!exchangeResponse.ok) {
+    return res.status(502).json({ success: false, error: "Unable to load exchange rate" });
+  }
+  const exchangeBody = await exchangeResponse.json().catch(() => null) as { rate?: number } | null;
+  const exchangeRate = Number(exchangeBody?.rate);
+  if (!(exchangeRate > 0)) {
+    return res.status(502).json({ success: false, error: "Invalid exchange rate" });
+  }
+
+  const amountGhs = Number((monthlyRenewalFee * body.quantityInMonths * exchangeRate).toFixed(2));
+  const amountMinor = Math.round(amountGhs * 100);
+  const [existingCheckout] = await db.select({
+    reference: hostingRenewalCheckout.reference,
+    quantityInMonths: hostingRenewalCheckout.quantityInMonths,
+    monthlyDollarRate: hostingRenewalCheckout.monthlyDollarRate,
+    amountMinor: hostingRenewalCheckout.amountMinor,
+    status: hostingRenewalCheckout.status,
+  }).from(hostingRenewalCheckout)
+    .where(eq(hostingRenewalCheckout.reference, body.reference))
+    .limit(1);
+  if (existingCheckout) {
+    const existingAmount = Number(existingCheckout.monthlyDollarRate);
+    if (
+      existingCheckout.quantityInMonths !== body.quantityInMonths ||
+      Math.abs(existingAmount - monthlyRenewalFee) > 0.001 ||
+      existingCheckout.amountMinor !== amountMinor
+    ) {
+      return res.status(409).json({ success: false, error: "Checkout terms conflict with an existing reference" });
+    }
+    return res.status(201).json({
+      success: true,
+      data: {
+        reference: existingCheckout.reference,
+        quantityInMonths: existingCheckout.quantityInMonths,
+        amountMinor: existingCheckout.amountMinor,
+        amountGhs: existingCheckout.amountMinor / 100,
+        currency: "GHS",
+      },
+    });
+  }
+  const [checkout] = await db.insert(hostingRenewalCheckout)
+    .values({
+      reference: body.reference,
+      quantityInMonths: body.quantityInMonths,
+      monthlyDollarRate: monthlyRenewalFee.toFixed(2),
+      amountMinor,
+      currency: "GHS",
+      purpose: "hosting_renewal",
+      status: "pending",
+    })
+    .onConflictDoUpdate({
+      target: hostingRenewalCheckout.reference,
+      set: {},
+    })
+    .returning();
+
+  res.status(201).json({
+    success: true,
+    data: {
+      reference: checkout.reference,
+      quantityInMonths: checkout.quantityInMonths,
+      amountMinor: checkout.amountMinor,
+      amountGhs,
+      currency: "GHS",
+    },
+  });
+}));
+
+publicApi.post("/public/hosting-renewal/confirm", asyncRoute(async (req, res) => {
+  const body = z.object({
+    checkoutReference: z.string().trim().min(1).optional(),
+    quantityInMonths: z.coerce.number().int().min(1).max(36),
+    payment: z.object({
+      reference: z.unknown().optional(),
+      transactionId: z.unknown().optional(),
+      status: z.unknown().optional(),
+      amount: z.coerce.number().positive(),
+      currency: z.string(),
+    }),
+  }).parse(req.body);
+
+  const reference = String(body.payment.reference ?? body.payment.transactionId ?? "").trim();
+  if (!reference) return res.status(400).json({ success: false, error: "Payment reference is required" });
+  const checkoutReference = body.checkoutReference || reference;
+  if (reference !== checkoutReference) {
+    return res.status(400).json({ success: false, error: "Payment reference does not match checkout" });
+  }
+  const [checkout] = await db.select().from(hostingRenewalCheckout)
+    .where(eq(hostingRenewalCheckout.reference, checkoutReference))
+    .limit(1);
+  if (!checkout) {
+    return res.status(400).json({ success: false, error: "Renewal checkout not found" });
+  }
+  if (checkout.quantityInMonths !== body.quantityInMonths) {
+    return res.status(400).json({ success: false, error: "Renewal quantity does not match checkout" });
+  }
+  if (checkout.purpose !== "hosting_renewal" || checkout.currency !== "GHS") {
+    return res.status(400).json({ success: false, error: "Invalid renewal checkout" });
+  }
+  if (!process.env.PAYSTACK_SECRET_KEY) return res.status(503).json({ success: false, error: "Paystack is not configured" });
+
+  const verifyResponse = await fetchWithTimeout(
+    `https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`,
+    { headers: { Authorization: `Bearer ${process.env.PAYSTACK_SECRET_KEY}` } },
+  );
+  const verifyBody = await verifyResponse.json().catch(() => null) as {
+    status?: boolean;
+    data?: {
+      status?: string;
+      amount?: number;
+      currency?: string;
+    };
+  } | null;
+  if (!verifyResponse.ok || !verifyBody?.status || verifyBody.data?.status !== "success") {
+    return res.status(400).json({ success: false, error: "Paystack payment could not be verified" });
+  }
+
+  const paidCedi = Number(verifyBody.data?.amount || 0) / 100;
+  if (!Number.isFinite(paidCedi) || Number(verifyBody.data?.amount || 0) !== checkout.amountMinor) {
+    return res.status(400).json({ success: false, error: "Verified payment amount does not match checkout" });
+  }
+
+  const [profile] = await db.select().from(laboratoryProfiles).limit(1);
+  const monthlyDollarRate = Number(checkout.monthlyDollarRate);
+  if (!(monthlyDollarRate > 0)) {
+    return res.status(400).json({ success: false, error: "Checkout monthly fee is invalid" });
+  }
+  const totalDollarAmount = monthlyDollarRate * body.quantityInMonths;
+
+  const result = await db.transaction(async (tx) => {
+    const [existingRenewal] = await tx.select({
+      id: hostingRenewal.id,
+      endDate: hostingRenewal.endDate,
+      paymentReference: hostingRenewal.paymentReference,
+    }).from(hostingRenewal)
+      .where(eq(hostingRenewal.paymentReference, reference))
+      .limit(1);
+    if (existingRenewal) {
+      return { endDate: existingRenewal.endDate, duplicate: true };
+    }
+
+    const [lockedProfile] = await tx.select()
+      .from(laboratoryProfiles)
+      .where(profile ? eq(laboratoryProfiles.id, profile.id) : sql`true`)
+      .for("update")
+      .limit(1);
+
+    const today = new Date();
+    const startDate = today.toISOString().slice(0, 10);
+    const currentExpiry = lockedProfile?.hostingExpiryDate
+      ? new Date(`${lockedProfile.hostingExpiryDate}T00:00:00Z`)
+      : null;
+    const start = currentExpiry && currentExpiry > today ? currentExpiry : today;
+    const end = new Date(start);
+    end.setUTCMonth(end.getUTCMonth() + body.quantityInMonths);
+    const endDate = end.toISOString().slice(0, 10);
+
+    await tx.insert(hostingRenewal).values({
+      monthlyDollarRate: monthlyDollarRate.toFixed(2),
+      quantityInMonths: body.quantityInMonths,
+      startDate,
+      endDate,
+      totalDollarAmount: totalDollarAmount.toFixed(2),
+      totalCediEquivalent: (checkout.amountMinor / 100).toFixed(2),
+      paymentReference: reference,
+    });
+    if (lockedProfile) {
+      await tx.update(laboratoryProfiles).set({
+        hosted: true,
+        hostingExpiryDate: endDate,
+      }).where(eq(laboratoryProfiles.id, lockedProfile.id));
+    } else {
+      await tx.insert(laboratoryProfiles).values({
+        name: "Laboratory",
+        hosted: true,
+        hostingExpiryDate: endDate,
+      });
+    }
+    const [appliedCheckout] = await tx.update(hostingRenewalCheckout)
+      .set({ status: "applied" })
+      .where(and(
+        eq(hostingRenewalCheckout.reference, checkoutReference),
+        eq(hostingRenewalCheckout.status, "pending"),
+        eq(hostingRenewalCheckout.quantityInMonths, body.quantityInMonths),
+        eq(hostingRenewalCheckout.amountMinor, checkout.amountMinor),
+        eq(hostingRenewalCheckout.monthlyDollarRate, checkout.monthlyDollarRate),
+      ))
+      .returning({ reference: hostingRenewalCheckout.reference });
+    if (!appliedCheckout) {
+      throw Object.assign(new Error("Renewal checkout is no longer pending or has changed"), { statusCode: 409 });
+    }
+    return { endDate, duplicate: false };
+  });
+
+  res.json({
+    success: true,
+    data: {
+      paymentReference: reference,
+      renewal: { endDate: result.endDate },
+    },
+  });
+}));
 
 const numberValue = (value: unknown) => Number(value ?? 0);
 const coveredInvestigationCost = (item: typeof investigations.$inferSelect) =>
@@ -130,7 +377,11 @@ const readLimitedImage = async (url: string, maxBytes = 5 * 1024 * 1024) => {
 api.get("/me", (req, res) => res.json({ user: req.appUser }));
 
 api.get("/users", requireRole("admin"), asyncRoute(async (_req, res) => {
-  res.json(await db.select().from(users).orderBy(asc(users.name)));
+  const rows = await db.select()
+    .from(users)
+    .where(sql`lower(${users.email}) != 'admin@encarta.local'`)
+    .orderBy(asc(users.name));
+  res.json(rows);
 }));
 
 api.get("/users/:id", requireRole("admin"), asyncRoute(async (req, res) => {
@@ -308,6 +559,105 @@ api.patch("/facilities/:id", requireRole("admin"), asyncRoute(async (req, res) =
   res.json(updated);
 }));
 
+api.get("/clinicians", asyncRoute(async (req, res) => {
+  const search = typeof req.query.search === "string" ? req.query.search.trim() : "";
+  const page = Math.max(1, Number(req.query.page || 1) || 1);
+  const pageSize = Math.min(100, Math.max(1, Number(req.query.pageSize || 100) || 100));
+  const offset = (page - 1) * pageSize;
+  const where = search
+    ? or(
+        ilike(clinicians.name, `%${search}%`),
+        ilike(clinicians.phone, `%${search}%`),
+        ilike(clinicians.email, `%${search}%`),
+      )
+    : undefined;
+  const [rows, countRows] = await Promise.all([
+    db.select({
+      clinician: clinicians,
+      facility: {
+        id: facilities.id,
+        name: facilities.name,
+        code: facilities.code,
+      },
+    })
+      .from(clinicians)
+      .leftJoin(facilities, eq(clinicians.facilityId, facilities.id))
+      .where(where)
+      .orderBy(asc(clinicians.name), asc(clinicians.id))
+      .limit(pageSize)
+      .offset(offset),
+    db.select({ count: sql<number>`count(*)::int` }).from(clinicians).where(where),
+  ]);
+  res.json({
+    data: rows.map((row) => ({
+      ...row.clinician,
+      facility: row.facility,
+    })),
+    page,
+    pageSize,
+    total: Number(countRows[0]?.count || 0),
+  });
+}));
+
+api.post("/clinicians", requireRole("admin"), asyncRoute(async (req, res) => {
+  const body = z.object({
+    name: z.string().trim().min(2),
+    phone: z.union([z.string().trim().max(30), z.literal("")]).optional(),
+    email: z.union([z.email(), z.literal("")]).optional(),
+    facilityId: z.uuid(),
+    active: z.boolean().optional(),
+  }).parse(req.body);
+  const facility = await db.query.facilities.findFirst({ where: eq(facilities.id, body.facilityId) });
+  if (!facility) return res.status(400).json({ error: "A valid referring facility is required" });
+  const [created] = await db.insert(clinicians).values({
+    name: body.name,
+    phone: body.phone || null,
+    email: body.email || null,
+    facilityId: body.facilityId,
+    active: body.active ?? true,
+  }).returning();
+  res.status(201).json(created);
+}));
+
+api.patch("/clinicians/:id", requireRole("admin"), asyncRoute(async (req, res) => {
+  const body = z.object({
+    name: z.string().trim().min(2).optional(),
+    phone: z.union([z.string().trim().max(30), z.literal("")]).nullable().optional(),
+    email: z.union([z.email(), z.literal("")]).nullable().optional(),
+    facilityId: z.uuid().nullable().optional(),
+    active: z.boolean().optional(),
+  }).parse(req.body);
+  if (body.facilityId) {
+    const facility = await db.query.facilities.findFirst({ where: eq(facilities.id, body.facilityId) });
+    if (!facility) return res.status(400).json({ error: "A valid referring facility is required" });
+  }
+  const values = {
+    ...body,
+    phone: body.phone === "" ? null : body.phone,
+    email: body.email === "" ? null : body.email,
+    updatedAt: new Date(),
+  };
+  const [updated] = await db.update(clinicians).set(values).where(eq(clinicians.id, String(req.params.id))).returning();
+  if (!updated) return res.status(404).json({ error: "Clinician not found" });
+  res.json(updated);
+}));
+
+api.delete("/clinicians/:id", requireRole("admin"), asyncRoute(async (req, res) => {
+  try {
+    const [deleted] = await db.delete(clinicians).where(eq(clinicians.id, String(req.params.id))).returning();
+    if (!deleted) return res.status(404).json({ error: "Clinician not found" });
+    res.status(204).send();
+  } catch (error) {
+    const code =
+      (error as { code?: string }).code ??
+      (error as { cause?: { code?: string } }).cause?.code;
+    if (code === "23503") {
+      return res.status(409).json({ error: "Clinician is referenced by laboratory orders; deactivate this clinician instead." });
+    }
+    throw error;
+  }
+}));
+
 api.get("/laboratory-profile", asyncRoute(async (_req, res) => {
   const profile = (await db.select().from(laboratoryProfiles).limit(1))[0];
   res.json(profile || null);
@@ -398,7 +748,7 @@ api.put("/laboratory-profile", requireRole("admin"), asyncRoute(async (req, res)
     slogan: z.string().nullable().optional(),
     currency: z.string().min(3).max(10).optional(),
     preAuthorizationCodes: z.string().nullable().optional(),
-  }).parse(req.body);
+  }).strip().parse(req.body);
   const values = {
     name: body.name,
     logoUrl: body.logoUrl || null,
@@ -407,7 +757,7 @@ api.put("/laboratory-profile", requireRole("admin"), asyncRoute(async (req, res)
     email: body.email || null,
     slogan: body.slogan || null,
     currency: body.currency || "GHS",
-    preAuthorizationCodes: body.preAuthorizationCodes?.trim() || null,
+    preAuthorizationCodes: body.preAuthorizationCodes?.trim() || null
   };
   const existing = (await db.select().from(laboratoryProfiles).limit(1))[0];
   const [saved] = existing
@@ -767,10 +1117,14 @@ api.post("/patients/register-request", requireRole("admin", "frontdesk"), asyncR
     nhisStatus: z.string().optional(),
     isInsured: z.boolean(),
     claimCheckCode: z.string().trim().max(100).optional(),
-    clinicianName: z.string().optional(),
+    clinicianId: z.uuid(),
     notes: z.string().optional(),
     investigationIds: z.array(z.uuid()).min(1),
   }).parse(req.body);
+  const clinician = await db.query.clinicians.findFirst({
+    where: and(eq(clinicians.id, body.clinicianId), eq(clinicians.active, true)),
+  });
+  if (!clinician) return res.status(400).json({ error: "A valid active clinician is required" });
   if (body.isInsured) {
     if (!body.nhisNumber?.trim()) return res.status(400).json({ error: "NHIS number is required for insured patients" });
     if (!body.nhisStatus?.trim()) return res.status(400).json({ error: "NHIS status is required for insured patients" });
@@ -811,7 +1165,8 @@ api.post("/patients/register-request", requireRole("admin", "frontdesk"), asyncR
       patientId: patient.id,
       facilityId: body.facilityId,
       createdBy: req.appUser!.id,
-      clinicianName: body.clinicianName,
+      clinicianId: clinician.id,
+      clinicianName: clinician.name,
       notes: body.notes,
       totalAmount: total.toFixed(2),
     }).returning();
@@ -837,7 +1192,7 @@ api.post("/orders", requireRole("admin", "frontdesk"), asyncRoute(async (req, re
   const body = z.object({
     facilityId: z.uuid(),
     patientId: z.uuid(),
-    clinicianName: z.string().optional(),
+    clinicianId: z.uuid(),
     notes: z.string().optional(),
     isInsured: z.boolean().optional(),
     nhisNumber: z.string().optional(),
@@ -845,6 +1200,10 @@ api.post("/orders", requireRole("admin", "frontdesk"), asyncRoute(async (req, re
     claimCheckCode: z.string().trim().max(100).optional(),
     investigationIds: z.array(z.uuid()).min(1),
   }).parse(req.body);
+  const clinician = await db.query.clinicians.findFirst({
+    where: and(eq(clinicians.id, body.clinicianId), eq(clinicians.active, true)),
+  });
+  if (!clinician) return res.status(400).json({ error: "A valid active clinician is required" });
   const selected = await db.select().from(investigations).where(sql`${investigations.id} in ${body.investigationIds}`);
   if (selected.length !== body.investigationIds.length) {
     return res.status(400).json({ error: "One or more investigations are invalid" });
@@ -888,7 +1247,8 @@ api.post("/orders", requireRole("admin", "frontdesk"), asyncRoute(async (req, re
       patientId: body.patientId,
       facilityId: body.facilityId,
       createdBy: req.appUser!.id,
-      clinicianName: body.clinicianName,
+      clinicianId: clinician.id,
+      clinicianName: clinician.name,
       notes: body.notes,
       totalAmount: total.toFixed(2),
     }).returning();
@@ -951,8 +1311,9 @@ api.get("/orders", asyncRoute(async (req, res) => {
   const patientsById = new Map(patientRows.map((patient) => [patient.id, patient]));
   res.json({
     data: rows.map((row) => ({
-    ...row,
-    patient: patientsById.get(row.patientId) || null,
+      ...row,
+      clinicianId: row.clinicianId ?? null,
+      patient: patientsById.get(row.patientId) || null,
     })),
     page,
     pageSize,
@@ -1362,18 +1723,20 @@ api.post("/orders/:id/complete", requireRole("admin", "technician"), asyncRoute(
   }
 }));
 
-api.get("/orders/:id/report", asyncRoute(async (req, res) => {
-  const order = await db.query.labOrders.findFirst({ where: eq(labOrders.id, String(req.params.id)) });
-  if (!order) return res.status(404).json({ error: "Order not found" });
-  if (order.status !== "completed") return res.status(409).json({ error: "Report is available only after completion" });
+const buildLaboratoryReport = async (orderId: string) => {
+  const order = await db.query.labOrders.findFirst({ where: eq(labOrders.id, orderId) });
+  if (!order) throw Object.assign(new Error("Order not found"), { statusCode: 404 });
+  if (order.status !== "completed") throw Object.assign(new Error("Report is available only after completion"), { statusCode: 409 });
   const patient = await db.query.patients.findFirst({ where: eq(patients.id, order.patientId) });
   const profile = (await db.select().from(laboratoryProfiles).limit(1))[0];
   const items = await db.select().from(orderItems).where(eq(orderItems.orderId, order.id));
-
-  res.setHeader("Content-Type", "application/pdf");
-  res.setHeader("Content-Disposition", `inline; filename="${order.orderNumber}.pdf"`);
   const pdf = new PDFDocument({ size: "A4", margin: 50 });
-  pdf.pipe(res);
+  const chunks: Buffer[] = [];
+  pdf.on("data", (chunk: Buffer) => chunks.push(chunk));
+  const completed = new Promise<Buffer>((resolve, reject) => {
+    pdf.on("end", () => resolve(Buffer.concat(chunks)));
+    pdf.on("error", reject);
+  });
   if (profile?.logoUrl) {
     try {
       const logo = await readLimitedImage(profile.logoUrl);
@@ -1434,6 +1797,61 @@ api.get("/orders/:id/report", asyncRoute(async (req, res) => {
     align: "left",
   });
   pdf.end();
+  return { order, buffer: await completed };
+};
+
+api.get("/orders/:id/report", asyncRoute(async (req, res) => {
+  try {
+    const { order, buffer } = await buildLaboratoryReport(String(req.params.id));
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("Content-Disposition", `inline; filename="${order.orderNumber}.pdf"`);
+    res.send(buffer);
+  } catch (error) {
+    const statusCode = (error as { statusCode?: number }).statusCode;
+    if (statusCode) return res.status(statusCode).json({ error: error instanceof Error ? error.message : "Unable to generate report" });
+    throw error;
+  }
+}));
+
+api.post("/orders/:id/send-report", asyncRoute(async (req, res) => {
+  const orderId = String(req.params.id);
+  const order = await db.query.labOrders.findFirst({ where: eq(labOrders.id, orderId) });
+  if (!order) return res.status(404).json({ error: "Order not found" });
+  if (order.status !== "completed") return res.status(409).json({ error: "Report is available only after completion" });
+  if (!order.clinicianId) return res.status(400).json({ error: "This order has no selected clinician" });
+
+  const clinician = await db.query.clinicians.findFirst({ where: eq(clinicians.id, order.clinicianId) });
+  if (!clinician?.email) return res.status(400).json({ error: "The selected clinician has no email address" });
+
+  let report: Awaited<ReturnType<typeof buildLaboratoryReport>>;
+  try {
+    report = await buildLaboratoryReport(orderId);
+  } catch (error) {
+    const statusCode = (error as { statusCode?: number }).statusCode;
+    if (statusCode) return res.status(statusCode).json({ error: error instanceof Error ? error.message : "Unable to generate report" });
+    throw error;
+  }
+
+  const emailResult = await sendEmail({
+    to: clinician.email,
+    subject: `Laboratory report - ${report.order.orderNumber}`,
+    text: `Dear ${clinician.name}, please find attached laboratory report ${report.order.orderNumber}.`,
+    html: `<p>Dear ${clinician.name},</p><p>Please find attached laboratory report ${report.order.orderNumber}.</p>`,
+    attachments: [{
+      filename: `${report.order.orderNumber}.pdf`,
+      contentBase64: report.buffer.toString("base64"),
+      contentType: "application/pdf",
+    }],
+  });
+  if (!emailResult.success) {
+    const status = emailResult.code === "EMAIL_NOT_CONFIGURED"
+      ? 503
+      : emailResult.retryable
+        ? 502
+        : 400;
+    return res.status(status).json({ error: emailResult.message });
+  }
+  res.json({ sent: true, email: clinician.email });
 }));
 
 api.get("/reports/summary", requireRole("admin", "doctor", "account"), asyncRoute(async (req, res) => {

@@ -56,8 +56,16 @@ type DashboardData = {
   topInvestigations: { name: string; requests: number }[];
 };
 
+function getTimeBasedGreeting(date = new Date()) {
+  const hour = date.getHours();
+  if (hour >= 5 && hour < 12) return "Good morning";
+  if (hour >= 12 && hour < 17) return "Good afternoon";
+  return "Good evening";
+}
+
 export function Dashboard() {
   const { data: identity } = useGetIdentity<Identity>();
+  const [greeting, setGreeting] = useState(() => getTimeBasedGreeting());
   const [dashboard, setDashboard] = useState<DashboardData | null>(null);
   const [dashboardLoaded, setDashboardLoaded] = useState(false);
   const [orders, setOrders] = useState<any[]>([]);
@@ -66,6 +74,13 @@ export function Dashboard() {
   const [ordersError, setOrdersError] = useState("");
   const dashboardGeneration = useRef(0);
   const ordersGeneration = useRef(0);
+
+  useEffect(() => {
+    const updateGreeting = () => setGreeting(getTimeBasedGreeting());
+    updateGreeting();
+    const interval = window.setInterval(updateGreeting, 60_000);
+    return () => window.clearInterval(interval);
+  }, []);
 
   const loadSummary = async () => {
     const generation = ++dashboardGeneration.current;
@@ -133,7 +148,7 @@ export function Dashboard() {
       <Breadcrumb />
       <section className="animate-in fade-in slide-in-from-bottom-3 duration-500">
         <p className="text-sm font-medium text-blue-600">Laboratory overview</p>
-        <h1 className="mt-1 text-3xl font-semibold tracking-tight">Good day, {identity?.name || "Team"}</h1>
+        <h1 className="mt-1 text-3xl font-semibold tracking-tight">{greeting}, {identity?.name || "Team"}</h1>
         <p className="mt-1 text-sm text-muted-foreground">Here is what is happening across the laboratory today.</p>
       </section>
 
@@ -160,7 +175,7 @@ export function Dashboard() {
             <CardTitle className="text-base">Orders and revenue</CardTitle>
             <CardDescription>Daily laboratory activity for the last 30 days</CardDescription>
           </CardHeader>
-          <CardContent className="h-[300px]">
+          <CardContent className="h-75">
             {!dashboardLoaded ? (
               <div className="grid h-full place-items-center text-sm text-muted-foreground">Loading chart...</div>
             ) : dashboard?.daily.length ? (
@@ -187,7 +202,7 @@ export function Dashboard() {
             <CardTitle className="text-base">Order status</CardTitle>
             <CardDescription>Current 30-day workflow mix</CardDescription>
           </CardHeader>
-          <CardContent className="h-[300px]">
+          <CardContent className="h-75">
             {!dashboardLoaded ? (
               <div className="grid h-full place-items-center text-sm text-muted-foreground">Loading chart...</div>
             ) : dashboard?.statusBreakdown.length ? (
@@ -215,7 +230,7 @@ export function Dashboard() {
             <CardTitle className="text-base">Top investigations</CardTitle>
             <CardDescription>Most requested tests in the last 30 days</CardDescription>
           </CardHeader>
-          <CardContent className="h-[300px]">
+          <CardContent className="h-75">
             {!dashboardLoaded ? (
               <div className="grid h-full place-items-center text-sm text-muted-foreground">Loading chart...</div>
             ) : dashboard?.topInvestigations.length ? (
@@ -239,7 +254,7 @@ export function Dashboard() {
             <CardTitle className="text-base">Payments by method</CardTitle>
             <CardDescription>Revenue distribution for the last 30 days</CardDescription>
           </CardHeader>
-          <CardContent className="h-[300px]">
+          <CardContent className="h-75">
             {!dashboardLoaded ? (
               <div className="grid h-full place-items-center text-sm text-muted-foreground">Loading chart...</div>
             ) : dashboard?.paymentBreakdown.length ? (

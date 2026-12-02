@@ -85,6 +85,48 @@
       "when": 1795455213322,
       "tag": "0011_order_insurance_fields",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1795455213323,
+      "tag": "0012_clinicians",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1796053185101,
+      "tag": "0013_red_puff_adder",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1796053185102,
+      "tag": "0014_lean_squadron_supreme",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1796053185103,
+      "tag": "0015_review_fixes",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1796053185104,
+      "tag": "0016_clinician_link_cleanup",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1796142217037,
+      "tag": "0017_gorgeous_tomas",
+      "breakpoints": true
     }
   ]
 }

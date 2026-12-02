@@ -1,0 +1,1 @@
+ALTER TABLE "laboratory_profiles" ADD COLUMN "monthly_renewal_fee" numeric(10, 2);

@@ -11,7 +11,9 @@ import {
   FlaskConical,
   FileText,
   Eye,
+  Loader2,
   Microscope,
+  Mail,
   Plus,
   Search,
   ShieldCheck,
@@ -126,10 +128,15 @@ export function LaboratoryWorkspace({ section }: Props) {
   const [orderPageSize, setOrderPageSize] = useState(20);
   const [orderTotal, setOrderTotal] = useState(0);
   const [saving, setSaving] = useState(false);
+  const [orderActionLoading, setOrderActionLoading] = useState<Record<string, "payment" | "results" | "print" | "download" | "send">>({});
   const [message, setMessage] = useState("");
   const [facilities, setFacilities] = useState<any[]>([]);
   const [investigations, setInvestigations] = useState<any[]>([]);
   const [patients, setPatients] = useState<any[]>([]);
+  const [clinicians, setClinicians] = useState<any[]>([]);
+  const [clinicianDirectoryLoading, setClinicianDirectoryLoading] = useState(false);
+  const clinicianDirectoryGeneration = useRef(0);
+  const [clinicianId, setClinicianId] = useState("");
   const [loadError, setLoadError] = useState("");
   const [submissionError, setSubmissionError] = useState("");
   const [editingUser, setEditingUser] = useState<any>(null);
@@ -209,7 +216,13 @@ export function LaboratoryWorkspace({ section }: Props) {
         setRows(Array.isArray(data.data) ? data.data : []);
         setOrderTotal(Number(data.total || 0));
       } else {
-        setRows(Array.isArray(data) ? data : data ? [data] : []);
+        setRows(
+          (Array.isArray(data) ? data : data ? [data] : []).filter(
+            (row: any) =>
+              section !== "users" ||
+              String(row?.email || "").toLowerCase() !== "admin@encarta.local",
+          ),
+        );
       }
       if (section !== "facilities") {
         try {
@@ -298,6 +311,51 @@ export function LaboratoryWorkspace({ section }: Props) {
     setUploadingUserImage(false);
   };
 
+  const loadClinicianDirectory = async () => {
+    if (section !== "orders") return;
+    const generation = ++clinicianDirectoryGeneration.current;
+    setClinicianDirectoryLoading(true);
+    try {
+      const clinicians: any[] = [];
+      let page = 1;
+      while (true) {
+        const response = await fetch(
+          `${API_URL}/api/clinicians?page=${page}&pageSize=100`,
+          { credentials: "include" },
+        );
+        if (!response.ok) throw new Error("Unable to load clinicians");
+        const payload = await response.json();
+        const rows = Array.isArray(payload.data)
+          ? payload.data
+          : Array.isArray(payload)
+            ? payload
+            : [];
+        const seen = new Set(clinicians.map((item) => item.id));
+        for (const row of rows) {
+          if (!seen.has(row.id)) clinicians.push(row);
+        }
+        if (rows.length === 0 || clinicians.length >= Number(payload.total || clinicians.length)) break;
+        page += 1;
+      }
+      if (generation === clinicianDirectoryGeneration.current) {
+        setClinicians(clinicians.filter((clinician) => clinician.active));
+      }
+    } catch (error) {
+      if (generation === clinicianDirectoryGeneration.current) {
+        setClinicians([]);
+        setLoadError(error instanceof Error ? error.message : "Unable to load clinicians");
+      }
+    } finally {
+      if (generation === clinicianDirectoryGeneration.current) {
+        setClinicianDirectoryLoading(false);
+      }
+    }
+  };
+
+  useEffect(() => {
+    void loadClinicianDirectory();
+  }, [section]);
+
   useEffect(() => {
     invalidateUserUploadSession();
     setRows([]);
@@ -374,6 +432,11 @@ export function LaboratoryWorkspace({ section }: Props) {
     setSubmissionError("");
     const form = new FormData(event.currentTarget);
     const values = Object.fromEntries(form.entries());
+    if (section === "orders" && !clinicianId) {
+      setSaving(false);
+      setSubmissionError("Select the referring clinician.");
+      return;
+    }
     const pathMap: Partial<Record<Props["section"], string>> = {
       patients: "/api/patients",
       investigations: "/api/investigations",
@@ -387,7 +450,7 @@ export function LaboratoryWorkspace({ section }: Props) {
         const payload = {
           facilityId: values.facilityId,
           patientId: values.patientId,
-          clinicianName: values.clinicianName,
+          clinicianId,
           claimCheckCode: values.claimCheckCode,
           investigationIds: selected,
         };
@@ -404,6 +467,7 @@ export function LaboratoryWorkspace({ section }: Props) {
         toast.success("Laboratory request created", {
           description: "The investigation request and charges were saved.",
         });
+        setClinicianId("");
       } else if (section === "reports") {
         reportGeneration = ++requestGeneration.current;
         setLoading(true);
@@ -567,6 +631,7 @@ export function LaboratoryWorkspace({ section }: Props) {
   };
 
   const openPayment = async (order: any) => {
+    setOrderActionLoading((current) => ({ ...current, [order.id]: "payment" }));
     const outstanding = Math.max(
       0,
       Number(order.totalAmount || 0) - Number(order.paidAmount || 0),
@@ -586,6 +651,12 @@ export function LaboratoryWorkspace({ section }: Props) {
     setPaymentReference("");
     setPaystackReference(null);
     setPaymentError("");
+    setOrderActionLoading((current) => {
+      if (current[order.id] !== "payment") return current;
+      const next = { ...current };
+      delete next[order.id];
+      return next;
+    });
   };
 
   const recordPayment = async (reference?: string) => {
@@ -711,8 +782,12 @@ export function LaboratoryWorkspace({ section }: Props) {
 
   const openResults = async (order: any, preserveUnsaved = false) => {
     const generation = ++resultRequestGeneration.current;
+    const ownsResultsLoading = !preserveUnsaved;
+    if (ownsResultsLoading) {
+      setOrderActionLoading((current) => ({ ...current, [order.id]: "results" }));
+    }
     setResultError("");
-    if (!preserveUnsaved) {
+    if (ownsResultsLoading) {
       setResultDraft({});
       resultDraftRef.current = {};
       setResultOrder(null);
@@ -745,8 +820,18 @@ export function LaboratoryWorkspace({ section }: Props) {
       setResultDraft(draft);
       setResultOrder(detailed);
     } catch (error) {
-      if (generation !== resultRequestGeneration.current) return;
-      toast.error(error instanceof Error ? error.message : "Unable to open result capture");
+      if (generation === resultRequestGeneration.current) {
+        toast.error(error instanceof Error ? error.message : "Unable to open result capture");
+      }
+    } finally {
+      if (ownsResultsLoading && generation === resultRequestGeneration.current) {
+        setOrderActionLoading((current) => {
+          if (current[order.id] !== "results") return current;
+          const next = { ...current };
+          delete next[order.id];
+          return next;
+        });
+      }
     }
   };
 
@@ -882,6 +967,8 @@ export function LaboratoryWorkspace({ section }: Props) {
   };
 
   const openLaboratoryReport = async (order: any, download = false) => {
+    const action = download ? "download" : "print";
+    setOrderActionLoading((current) => ({ ...current, [order.id]: action }));
     try {
       const response = await fetch(`${API_URL}/api/orders/${order.id}/report`, {
         credentials: "include",
@@ -905,6 +992,35 @@ export function LaboratoryWorkspace({ section }: Props) {
       window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Unable to open laboratory report");
+    } finally {
+      setOrderActionLoading((current) => {
+        const next = { ...current };
+        delete next[order.id];
+        return next;
+      });
+    }
+  };
+
+  const sendLaboratoryReport = async (order: any) => {
+    setOrderActionLoading((current) => ({ ...current, [order.id]: "send" }));
+    try {
+      const response = await fetch(`${API_URL}/api/orders/${order.id}/send-report`, {
+        method: "POST",
+        credentials: "include",
+      });
+      const body = await response.json().catch(() => null);
+      if (!response.ok) throw new Error(body?.error || "Unable to send laboratory report");
+      toast.success("Laboratory report sent", {
+        description: `The report was emailed to ${body.email || "the selected clinician"}.`,
+      });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Unable to send laboratory report");
+    } finally {
+      setOrderActionLoading((current) => {
+        const next = { ...current };
+        delete next[order.id];
+        return next;
+      });
     }
   };
 
@@ -953,6 +1069,7 @@ export function LaboratoryWorkspace({ section }: Props) {
                   invalidateUserUploadSession();
                   setEditingUser(null);
                   setUserImage("");
+                  if (section === "orders") setClinicianId("");
                   if (section === "claims") setClaimsMode("generate");
                 }}>
                   <Plus className="h-4 w-4" />
@@ -1107,7 +1224,7 @@ export function LaboratoryWorkspace({ section }: Props) {
                       <>
                         <FacilityField facilities={facilities} />
                         <PatientField patients={patients} />
-                        <Field name="clinicianName" label="Clinician" />
+                        <WorkspaceClinicianSelect clinicians={clinicians} value={clinicianId} onChange={setClinicianId} />
                         <Field name="claimCheckCode" label="Claims Check Code (CCC)" />
                         <InvestigationField investigations={investigations} />
                       </>
@@ -1271,6 +1388,8 @@ export function LaboratoryWorkspace({ section }: Props) {
                 onCaptureResults={(order) => void openResults(order)}
                 onOpenReport={(order) => void openLaboratoryReport(order)}
                 onDownloadReport={(order) => void openLaboratoryReport(order, true)}
+                onSendReport={(order) => void sendLaboratoryReport(order)}
+                getActionLoading={(orderId) => orderActionLoading[orderId]}
                 onViewClaim={(claim) => setClaimDetails(claim)}
                 onExportClaim={(claim) => void exportIndividualClaim(claim)}
                 onEditUser={(user) => {
@@ -1633,6 +1752,62 @@ export function LaboratoryWorkspace({ section }: Props) {
   );
 }
 
+function WorkspaceClinicianSelect({
+  clinicians,
+  value,
+  onChange,
+}: {
+  clinicians: any[];
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState("");
+  const selected = clinicians.find((clinician) => clinician.id === value);
+  const filtered = clinicians.filter((clinician) =>
+    `${clinician.name} ${clinician.facility?.name || ""} ${clinician.facility?.code || ""} ${clinician.phone || ""} ${clinician.email || ""}`
+      .toLowerCase()
+      .includes(search.toLowerCase()),
+  );
+
+  return (
+    <div className="space-y-2">
+      <Label>Clinician <span className="text-destructive">*</span></Label>
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger asChild>
+          <Button type="button" variant="outline" role="combobox" className="w-full justify-between">
+            {selected
+              ? `${selected.name}${selected.facility?.name ? ` — ${selected.facility.name}${selected.facility.code ? ` (${selected.facility.code})` : ""}` : ""}`
+              : "Search and select clinician"}
+            <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
+          </Button>
+        </PopoverTrigger>
+        <PopoverContent className="w-(--radix-popover-trigger-width) p-0" align="start">
+          <Command shouldFilter={false}>
+            <CommandInput placeholder="Search name, phone or email..." value={search} onValueChange={setSearch} />
+            <CommandList>
+              <CommandEmpty>No clinician found.</CommandEmpty>
+              <CommandGroup>
+                {filtered.map((clinician) => (
+                  <CommandItem key={clinician.id} value={clinician.id} onSelect={() => { onChange(clinician.id); setOpen(false); }}>
+                    <Check className={`mr-2 h-4 w-4 ${clinician.id === value ? "opacity-100" : "opacity-0"}`} />
+                    <div>
+                      <div>{clinician.name}{clinician.facility?.name ? ` — ${clinician.facility.name}${clinician.facility.code ? ` (${clinician.facility.code})` : ""}` : ""}</div>
+                      {(clinician.phone || clinician.email) && (
+                        <div className="text-xs text-muted-foreground">{[clinician.phone, clinician.email].filter(Boolean).join(" · ")}</div>
+                      )}
+                    </div>
+                  </CommandItem>
+                ))}
+              </CommandGroup>
+            </CommandList>
+          </Command>
+        </PopoverContent>
+      </Popover>
+    </div>
+  );
+}
+
 function Field({
   name,
   label,
@@ -1833,6 +2008,8 @@ function RecordTable({
   onCaptureResults,
   onOpenReport,
   onDownloadReport,
+  onSendReport,
+  getActionLoading,
   onEditUser,
   onToggleUser,
   onViewClaim,
@@ -1847,6 +2024,8 @@ function RecordTable({
   onCaptureResults?: (order: any) => void;
   onOpenReport?: (order: any) => void;
   onDownloadReport?: (order: any) => void;
+  onSendReport?: (order: any) => void;
+  getActionLoading?: (orderId: string) => "payment" | "results" | "print" | "download" | "send" | undefined;
   onEditUser?: (user: any) => void;
   onToggleUser?: (user: any) => void;
   onViewClaim?: (claim: any) => void;
@@ -1972,7 +2151,11 @@ function RecordTable({
                           variant="outline"
                           className="cursor-pointer"
                           onClick={() => onReceivePayment?.(row)}
+                          disabled={getActionLoading?.(row.id) === "payment"}
                         >
+                          {getActionLoading?.(row.id) === "payment" && (
+                            <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
+                          )}
                           Receive payment
                         </Button>
                       )}
@@ -1988,8 +2171,13 @@ function RecordTable({
                           variant="outline"
                           className="cursor-pointer"
                           onClick={() => onCaptureResults?.(row)}
+                          disabled={getActionLoading?.(row.id) === "results"}
                         >
-                          <FileText className="mr-1 h-3.5 w-3.5" />
+                          {getActionLoading?.(row.id) === "results" ? (
+                            <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <FileText className="mr-1 h-3.5 w-3.5" />
+                          )}
                           Capture results
                         </Button>
                       )}
@@ -2000,17 +2188,40 @@ function RecordTable({
                             variant="outline"
                             className="cursor-pointer"
                             onClick={() => onOpenReport?.(row)}
+                            disabled={getActionLoading?.(row.id) !== undefined}
                           >
-                            Print
+                            {getActionLoading?.(row.id) === "print" ? (
+                              <><Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />Loading...</>
+                            ) : "Print"}
                           </Button>
                           <Button
                             size="sm"
                             variant="outline"
                             className="cursor-pointer"
                             onClick={() => onDownloadReport?.(row)}
+                            disabled={getActionLoading?.(row.id) !== undefined}
                           >
-                            <Download className="mr-1 h-3.5 w-3.5" />
-                            Download
+                            {getActionLoading?.(row.id) === "download" ? (
+                              <><Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />Downloading...</>
+                            ) : (
+                              <><Download className="mr-1 h-3.5 w-3.5" />Download</>
+                            )}
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="cursor-pointer"
+                            onClick={() => onSendReport?.(row)}
+                            disabled={getActionLoading?.(row.id) !== undefined || !row.clinicianId}
+                            title={!row.clinicianId ? "No clinician is assigned to this order" : undefined}
+                          >
+                            {getActionLoading?.(row.id) === "send" ? (
+                              <><Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />Sending...</>
+                            ) : !row.clinicianId ? (
+                              <><Mail className="mr-1 h-3.5 w-3.5" />No clinician</>
+                            ) : (
+                              <><Mail className="mr-1 h-3.5 w-3.5" />Send</>
+                            )}
                           </Button>
                         </>
                       )}

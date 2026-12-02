@@ -1,7 +1,7 @@
 import "dotenv/config";
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
-import { db } from "./db";
+import { db } from "./db/index.js";
 import * as schema from "./db/schema.js";
 
 if (!process.env.BETTER_AUTH_SECRET) {

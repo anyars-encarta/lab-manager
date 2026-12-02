@@ -1,4 +1,6 @@
 import { sql } from "drizzle-orm";
+import { date } from "drizzle-orm/pg-core";
+import { serial } from "drizzle-orm/pg-core";
 import {
   boolean,
   check,
@@ -125,8 +127,29 @@ export const laboratoryProfiles = pgTable("laboratory_profiles", {
   slogan: text("slogan"),
   currency: varchar("currency", { length: 10 }).notNull().default("GHS"),
   preAuthorizationCodes: text("pre_authorization_codes"),
+  hosted: boolean("hosted").notNull().default(false),
+  hostingExpiryDate: date("hosting_expiry_date"),
+  monthlyRenewalFee: numeric("monthly_renewal_fee", {
+      precision: 10,
+      scale: 2,
+    }),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
+
+export const clinicians = pgTable("clinicians", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  name: varchar("name", { length: 200 }).notNull(),
+  phone: varchar("phone", { length: 30 }),
+  email: varchar("email", { length: 200 }),
+  facilityId: uuid("facility_id").references(() => facilities.id, { onDelete: "set null" }),
+  active: boolean("active").notNull().default(true),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+}, (table) => [
+  uniqueIndex("clinicians_name_facility_uidx").on(table.name, table.facilityId),
+  index("clinicians_active_idx").on(table.active),
+  index("clinicians_facility_idx").on(table.facilityId),
+]);
 
 export const patients = pgTable("patients", {
   id: uuid("id").primaryKey().defaultRandom(),
@@ -215,6 +238,7 @@ export const labOrders = pgTable("lab_orders", {
   paymentStatus: paymentStatus("payment_status").notNull().default("pending"),
   totalAmount: numeric("total_amount", { precision: 12, scale: 2 }).notNull().default("0"),
   paidAmount: numeric("paid_amount", { precision: 12, scale: 2 }).notNull().default("0"),
+  clinicianId: uuid("clinician_id").references(() => clinicians.id, { onDelete: "restrict" }),
   clinicianName: varchar("clinician_name", { length: 200 }),
   notes: text("notes"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
@@ -276,5 +300,62 @@ export const nhiaClaims = pgTable("nhia_claims", {
   totalAmount: numeric("total_amount", { precision: 12, scale: 2 }).notNull(),
   submittedAt: timestamp("submitted_at"),
   createdBy: text("created_by").notNull().references(() => users.id),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+});
+
+export const hostingRenewal = pgTable(
+  "hosting_renewal",
+  {
+    id: serial("id").primaryKey(),
+    monthlyDollarRate: numeric("monthly_dollar_rate", {
+      precision: 10,
+      scale: 2,
+    }).notNull(),
+    quantityInMonths: integer("quantity_in_months").notNull(),
+    startDate: date("start_date").notNull(),
+    endDate: date("end_date").notNull(),
+    totalDollarAmount: numeric("total_dollar_amount", {
+      precision: 10,
+      scale: 2,
+    }).notNull(),
+    totalCediEquivalent: numeric("total_cedi_equivalent", {
+      precision: 10,
+      scale: 2,
+    }).notNull(),
+    paymentReference: varchar("payment_reference", { length: 100 }),
+  },
+  (table) => [
+    check(
+      "chk_hosting_renewal_monthly_nonnegative",
+      sql`${table.monthlyDollarRate} >= 0`,
+    ),
+    check(
+      "chk_hosting_renewal_quantity_positive",
+      sql`${table.quantityInMonths} >= 1`,
+    ),
+    check(
+      "chk_hosting_renewal_totals_nonnegative",
+      sql`${table.totalDollarAmount} >= 0 and ${table.totalCediEquivalent} >= 0`,
+    ),
+    check(
+      "chk_hosting_renewal_dates_order",
+      sql`${table.startDate} <= ${table.endDate}`,
+    ),
+    uniqueIndex("hosting_renewal_payment_ref_uidx").on(table.paymentReference),
+  ],
+);
+
+export const hostingRenewalCheckout = pgTable("hosting_renewal_checkout", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  reference: varchar("reference", { length: 100 }).notNull().unique(),
+  quantityInMonths: integer("quantity_in_months").notNull(),
+  monthlyDollarRate: numeric("monthly_dollar_rate", {
+    precision: 10,
+    scale: 2,
+  }).notNull(),
+  amountMinor: integer("amount_minor").notNull(),
+  currency: varchar("currency", { length: 10 }).notNull().default("GHS"),
+  purpose: varchar("purpose", { length: 30 }).notNull().default("hosting_renewal"),
+  status: varchar("status", { length: 20 }).notNull().default("pending"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });

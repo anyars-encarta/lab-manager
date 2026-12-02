@@ -24,15 +24,17 @@ import { cn } from "@/lib/utils";
 import {
   useLink,
   useMenu,
+  useLogout,
   useRefineOptions,
   type TreeMenuItem,
 } from "@refinedev/core";
-import { ChevronRight, ListIcon } from "lucide-react";
+import { ChevronRight, ListIcon, LogOut } from "lucide-react";
 import React from "react";
 
 export function Sidebar() {
   const { open } = useShadcnSidebar();
   const { menuItems, selectedKey } = useMenu();
+  const { mutate: logout, isPending: isLoggingOut } = useLogout();
 
   return (
     <ShadcnSidebar collapsible="icon" className={cn("border-none")}>
@@ -63,6 +65,40 @@ export function Sidebar() {
           />
         ))}
       </ShadcnSidebarContent>
+      <div
+        className={cn(
+          "border-t",
+          "border-border",
+          "mt-auto",
+          "py-2",
+          open ? "px-3" : "px-1",
+        )}
+      >
+        <Button
+          type="button"
+          variant="ghost"
+          size="lg"
+          className={cn(
+            "w-full",
+            "justify-start",
+            "gap-2",
+            "px-3",
+            "text-destructive",
+            "hover:text-destructive",
+            "hover:bg-destructive/10",
+          )}
+          onClick={() => logout()}
+          disabled={isLoggingOut}
+          title="Exit"
+        >
+          {isLoggingOut ? (
+            <span className="h-4 w-4 animate-spin rounded-full border-2 border-destructive border-t-transparent" />
+          ) : (
+            <LogOut className="h-4 w-4" />
+          )}
+          {open && <span>{isLoggingOut ? "Exiting..." : "Exit"}</span>}
+        </Button>
+      </div>
     </ShadcnSidebar>
   );
 }
