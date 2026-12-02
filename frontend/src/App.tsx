@@ -17,6 +17,7 @@ import {
   UserCog,
   Users,
 } from "lucide-react";
+import { useEffect, useState } from "react";
 
 import "./App.css";
 import { ErrorComponent } from "./components/refine-ui/layout/error-component";
@@ -36,6 +37,7 @@ import { InvestigationsPage } from "./pages/investigations/investigations";
 import { ReportsPage } from "./pages/reports/reports";
 import { Login } from "./pages/login";
 import { authProvider } from "./providers/auth";
+import { API_URL } from "./providers/constants";
 import { dataProvider } from "./providers/data";
 
 function LoadingWorkspace() {
@@ -118,6 +120,27 @@ const accessControlProvider: AccessControlProvider = {
 };
 
 function App() {
+  const [appTitle, setAppTitle] = useState("Encarta Lab Manager");
+
+  useEffect(() => {
+    let active = true;
+
+    void fetch(`${API_URL}/api/laboratory-profile`, { credentials: "include" })
+      .then(async (response) => {
+        if (!response.ok) return;
+        const profile = await response.json().catch(() => null) as { name?: unknown } | null;
+        const name = typeof profile?.name === "string" ? profile.name.trim() : "";
+        if (active && name) setAppTitle(name);
+      })
+      .catch((error) => {
+        console.error("Unable to load facility profile name:", error);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
   return (
     <BrowserRouter>
       <RefineKbarProvider>
@@ -144,7 +167,7 @@ function App() {
               options={{
                 syncWithLocation: true,
                 warnWhenUnsavedChanges: true,
-                title: { text: "Encarta Lab Manager", icon: <FlaskConical /> },
+                title: { text: appTitle, icon: <FlaskConical /> },
                 projectId: "PzJ7xv-V7qSg0-jCeiFi",
               }}
             >
@@ -181,7 +204,7 @@ function App() {
               <UnsavedChangesNotifier />
               <DocumentTitleHandler
                 handler={({ resource }) =>
-                  resource?.meta?.label ? `${resource.meta.label} | Encarta` : "Encarta"
+                  resource?.meta?.label ? `${resource.meta.label} | ${appTitle}` : appTitle
                 }
               />
             </Refine>

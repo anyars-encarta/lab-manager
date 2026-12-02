@@ -206,6 +206,11 @@ function SidebarItemCollapsible({ item, selectedKey }: MenuItemProps) {
 function SidebarItemDropdown({ item, selectedKey }: MenuItemProps) {
   const { children } = item;
   const Link = useLink();
+  const { isMobile, setOpenMobile } = useShadcnSidebar();
+
+  const handleItemSelect = React.useCallback(() => {
+    if (isMobile) setOpenMobile(false);
+  }, [isMobile, setOpenMobile]);
 
   return (
     <DropdownMenu>
@@ -221,6 +226,7 @@ function SidebarItemDropdown({ item, selectedKey }: MenuItemProps) {
             <DropdownMenuItem key={childKey || child.name} asChild>
               <Link
                 to={child.route || ""}
+                onClick={handleItemSelect}
                 className={cn("flex w-full items-center gap-2", {
                   "bg-accent text-accent-foreground": isSelected,
                 })}
@@ -264,7 +270,6 @@ function SidebarHeader() {
     >
       <div
         className={cn(
-          "whitespace-nowrap",
           "flex",
           "flex-row",
           "h-full",
@@ -284,6 +289,10 @@ function SidebarHeader() {
           className={cn(
             "text-sm",
             "font-bold",
+            "leading-tight",
+            "whitespace-normal",
+            "break-words",
+            "line-clamp-2",
             "transition-opacity",
             "duration-200",
             {
@@ -348,6 +357,12 @@ function SidebarButton({
   ...props
 }: SidebarButtonProps) {
   const Link = useLink();
+  const { isMobile, setOpenMobile } = useShadcnSidebar();
+
+  const handleLinkClick = React.useCallback(() => {
+    onClick?.();
+    if (isMobile) setOpenMobile(false);
+  }, [isMobile, onClick, setOpenMobile]);
 
   const buttonContent = (
     <>
@@ -389,7 +404,11 @@ function SidebarButton({
       {...props}
     >
       {asLink && item.route ? (
-        <Link to={item.route} className={cn("flex w-full items-center gap-2")}>
+        <Link
+          to={item.route}
+          onClick={handleLinkClick}
+          className={cn("flex w-full items-center gap-2")}
+        >
           {buttonContent}
         </Link>
       ) : (
