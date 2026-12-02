@@ -84,6 +84,35 @@ publicApi.post("/public/hosting-renewal/checkout", asyncRoute(async (req, res) =
 
   const amountGhs = Number((monthlyRenewalFee * body.quantityInMonths * exchangeRate).toFixed(2));
   const amountMinor = Math.round(amountGhs * 100);
+  const [existingCheckout] = await db.select({
+    reference: hostingRenewalCheckout.reference,
+    quantityInMonths: hostingRenewalCheckout.quantityInMonths,
+    monthlyDollarRate: hostingRenewalCheckout.monthlyDollarRate,
+    amountMinor: hostingRenewalCheckout.amountMinor,
+    status: hostingRenewalCheckout.status,
+  }).from(hostingRenewalCheckout)
+    .where(eq(hostingRenewalCheckout.reference, body.reference))
+    .limit(1);
+  if (existingCheckout) {
+    const existingAmount = Number(existingCheckout.monthlyDollarRate);
+    if (
+      existingCheckout.quantityInMonths !== body.quantityInMonths ||
+      Math.abs(existingAmount - monthlyRenewalFee) > 0.001 ||
+      existingCheckout.amountMinor !== amountMinor
+    ) {
+      return res.status(409).json({ success: false, error: "Checkout terms conflict with an existing reference" });
+    }
+    return res.status(201).json({
+      success: true,
+      data: {
+        reference: existingCheckout.reference,
+        quantityInMonths: existingCheckout.quantityInMonths,
+        amountMinor: existingCheckout.amountMinor,
+        amountGhs: existingCheckout.amountMinor / 100,
+        currency: "GHS",
+      },
+    });
+  }
   const [checkout] = await db.insert(hostingRenewalCheckout)
     .values({
       reference: body.reference,
@@ -96,14 +125,7 @@ publicApi.post("/public/hosting-renewal/checkout", asyncRoute(async (req, res) =
     })
     .onConflictDoUpdate({
       target: hostingRenewalCheckout.reference,
-      set: {
-        quantityInMonths: body.quantityInMonths,
-        monthlyDollarRate: monthlyRenewalFee.toFixed(2),
-        amountMinor,
-        currency: "GHS",
-        purpose: "hosting_renewal",
-        status: "pending",
-      },
+      set: {},
     })
     .returning();
 
@@ -229,9 +251,19 @@ publicApi.post("/public/hosting-renewal/confirm", asyncRoute(async (req, res) =>
         hostingExpiryDate: endDate,
       });
     }
-    await tx.update(hostingRenewalCheckout)
+    const [appliedCheckout] = await tx.update(hostingRenewalCheckout)
       .set({ status: "applied" })
-      .where(eq(hostingRenewalCheckout.reference, checkoutReference));
+      .where(and(
+        eq(hostingRenewalCheckout.reference, checkoutReference),
+        eq(hostingRenewalCheckout.status, "pending"),
+        eq(hostingRenewalCheckout.quantityInMonths, body.quantityInMonths),
+        eq(hostingRenewalCheckout.amountMinor, checkout.amountMinor),
+        eq(hostingRenewalCheckout.monthlyDollarRate, checkout.monthlyDollarRate),
+      ))
+      .returning({ reference: hostingRenewalCheckout.reference });
+    if (!appliedCheckout) {
+      throw Object.assign(new Error("Renewal checkout is no longer pending or has changed"), { statusCode: 409 });
+    }
     return { endDate, duplicate: false };
   });
 
@@ -1279,8 +1311,9 @@ api.get("/orders", asyncRoute(async (req, res) => {
   const patientsById = new Map(patientRows.map((patient) => [patient.id, patient]));
   res.json({
     data: rows.map((row) => ({
-    ...row,
-    patient: patientsById.get(row.patientId) || null,
+      ...row,
+      clinicianId: row.clinicianId ?? null,
+      patient: patientsById.get(row.patientId) || null,
     })),
     page,
     pageSize,

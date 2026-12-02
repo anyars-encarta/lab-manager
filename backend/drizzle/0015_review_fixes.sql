@@ -19,9 +19,6 @@ CREATE TABLE IF NOT EXISTS "hosting_renewal_checkout" (
 --> statement-breakpoint
 DROP INDEX IF EXISTS "clinicians_name_uidx";
 --> statement-breakpoint
-CREATE UNIQUE INDEX IF NOT EXISTS "clinicians_name_facility_uidx"
-ON "clinicians" ("name", "facility_id");
---> statement-breakpoint
 ALTER TABLE "lab_orders"
 DROP CONSTRAINT IF EXISTS "lab_orders_clinician_id_clinicians_id_fk";
 --> statement-breakpoint

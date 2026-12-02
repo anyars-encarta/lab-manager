@@ -9,7 +9,7 @@ CREATE TABLE IF NOT EXISTS "clinicians" (
 	"updated_at" timestamp DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
-CREATE UNIQUE INDEX IF NOT EXISTS "clinicians_name_uidx" ON "clinicians" ("name");
+CREATE UNIQUE INDEX IF NOT EXISTS "clinicians_name_facility_uidx" ON "clinicians" ("name", "facility_id");
 --> statement-breakpoint
 CREATE INDEX IF NOT EXISTS "clinicians_active_idx" ON "clinicians" ("active");
 --> statement-breakpoint

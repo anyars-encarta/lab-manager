@@ -134,6 +134,8 @@ export function LaboratoryWorkspace({ section }: Props) {
   const [investigations, setInvestigations] = useState<any[]>([]);
   const [patients, setPatients] = useState<any[]>([]);
   const [clinicians, setClinicians] = useState<any[]>([]);
+  const [clinicianDirectoryLoading, setClinicianDirectoryLoading] = useState(false);
+  const clinicianDirectoryGeneration = useRef(0);
   const [clinicianId, setClinicianId] = useState("");
   const [loadError, setLoadError] = useState("");
   const [submissionError, setSubmissionError] = useState("");
@@ -242,7 +244,7 @@ export function LaboratoryWorkspace({ section }: Props) {
       }
       if (section === "orders") {
         try {
-          const [investigationResponse, patientResponse, clinicianResponse] = await Promise.all([
+          const [investigationResponse, patientResponse] = await Promise.all([
             (async () => {
               const investigations: any[] = [];
               let page = 1;
@@ -271,42 +273,17 @@ export function LaboratoryWorkspace({ section }: Props) {
               return investigations;
             })(),
             fetch(`${API_URL}/api/patients`, { credentials: "include" }),
-            (async () => {
-              const clinicians: any[] = [];
-              let page = 1;
-              while (true) {
-                const response = await fetch(`${API_URL}/api/clinicians?page=${page}&pageSize=100`, { credentials: "include" });
-                if (!response.ok) throw new Error("Unable to load clinicians");
-                const payload = await response.json();
-                const rows = Array.isArray(payload.data)
-                  ? payload.data
-                  : Array.isArray(payload)
-                    ? payload
-                    : [];
-                const seen = new Set(clinicians.map((item) => item.id));
-                for (const row of rows) {
-                  if (!seen.has(row.id)) clinicians.push(row);
-                }
-                if (rows.length === 0 || clinicians.length >= Number(payload.total || clinicians.length)) break;
-                page += 1;
-              }
-              return clinicians;
-            })(),
           ]);
           if (!patientResponse.ok) throw new Error("Unable to load patients");
           const [investigationsData, patientsData] = await Promise.all([
             investigationResponse,
             patientResponse.json(),
           ]);
-          const cliniciansData = await clinicianResponse;
           if (generation === requestGeneration.current) {
             setInvestigations(
               Array.isArray(investigationsData) ? investigationsData : [],
             );
             setPatients(Array.isArray(patientsData) ? patientsData : []);
-            setClinicians(
-              cliniciansData.filter((clinician: any) => clinician.active),
-            );
           }
         } catch (error) {
           if (generation === requestGeneration.current)
@@ -333,6 +310,51 @@ export function LaboratoryWorkspace({ section }: Props) {
     userUploadSession.current += 1;
     setUploadingUserImage(false);
   };
+
+  const loadClinicianDirectory = async () => {
+    if (section !== "orders") return;
+    const generation = ++clinicianDirectoryGeneration.current;
+    setClinicianDirectoryLoading(true);
+    try {
+      const clinicians: any[] = [];
+      let page = 1;
+      while (true) {
+        const response = await fetch(
+          `${API_URL}/api/clinicians?page=${page}&pageSize=100`,
+          { credentials: "include" },
+        );
+        if (!response.ok) throw new Error("Unable to load clinicians");
+        const payload = await response.json();
+        const rows = Array.isArray(payload.data)
+          ? payload.data
+          : Array.isArray(payload)
+            ? payload
+            : [];
+        const seen = new Set(clinicians.map((item) => item.id));
+        for (const row of rows) {
+          if (!seen.has(row.id)) clinicians.push(row);
+        }
+        if (rows.length === 0 || clinicians.length >= Number(payload.total || clinicians.length)) break;
+        page += 1;
+      }
+      if (generation === clinicianDirectoryGeneration.current) {
+        setClinicians(clinicians.filter((clinician) => clinician.active));
+      }
+    } catch (error) {
+      if (generation === clinicianDirectoryGeneration.current) {
+        setClinicians([]);
+        setLoadError(error instanceof Error ? error.message : "Unable to load clinicians");
+      }
+    } finally {
+      if (generation === clinicianDirectoryGeneration.current) {
+        setClinicianDirectoryLoading(false);
+      }
+    }
+  };
+
+  useEffect(() => {
+    void loadClinicianDirectory();
+  }, [section]);
 
   useEffect(() => {
     invalidateUserUploadSession();
@@ -445,6 +467,7 @@ export function LaboratoryWorkspace({ section }: Props) {
         toast.success("Laboratory request created", {
           description: "The investigation request and charges were saved.",
         });
+        setClinicianId("");
       } else if (section === "reports") {
         reportGeneration = ++requestGeneration.current;
         setLoading(true);
@@ -629,6 +652,7 @@ export function LaboratoryWorkspace({ section }: Props) {
     setPaystackReference(null);
     setPaymentError("");
     setOrderActionLoading((current) => {
+      if (current[order.id] !== "payment") return current;
       const next = { ...current };
       delete next[order.id];
       return next;
@@ -1045,6 +1069,7 @@ export function LaboratoryWorkspace({ section }: Props) {
                   invalidateUserUploadSession();
                   setEditingUser(null);
                   setUserImage("");
+                  if (section === "orders") setClinicianId("");
                   if (section === "claims") setClaimsMode("generate");
                 }}>
                   <Plus className="h-4 w-4" />
@@ -1740,7 +1765,7 @@ function WorkspaceClinicianSelect({
   const [search, setSearch] = useState("");
   const selected = clinicians.find((clinician) => clinician.id === value);
   const filtered = clinicians.filter((clinician) =>
-    `${clinician.name} ${clinician.phone || ""} ${clinician.email || ""}`
+    `${clinician.name} ${clinician.facility?.name || ""} ${clinician.facility?.code || ""} ${clinician.phone || ""} ${clinician.email || ""}`
       .toLowerCase()
       .includes(search.toLowerCase()),
   );
@@ -1751,7 +1776,9 @@ function WorkspaceClinicianSelect({
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger asChild>
           <Button type="button" variant="outline" role="combobox" className="w-full justify-between">
-            {selected ? selected.name : "Search and select clinician"}
+            {selected
+              ? `${selected.name}${selected.facility?.name ? ` — ${selected.facility.name}${selected.facility.code ? ` (${selected.facility.code})` : ""}` : ""}`
+              : "Search and select clinician"}
             <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
           </Button>
         </PopoverTrigger>
@@ -1765,7 +1792,7 @@ function WorkspaceClinicianSelect({
                   <CommandItem key={clinician.id} value={clinician.id} onSelect={() => { onChange(clinician.id); setOpen(false); }}>
                     <Check className={`mr-2 h-4 w-4 ${clinician.id === value ? "opacity-100" : "opacity-0"}`} />
                     <div>
-                      <div>{clinician.name}</div>
+                      <div>{clinician.name}{clinician.facility?.name ? ` — ${clinician.facility.name}${clinician.facility.code ? ` (${clinician.facility.code})` : ""}` : ""}</div>
                       {(clinician.phone || clinician.email) && (
                         <div className="text-xs text-muted-foreground">{[clinician.phone, clinician.email].filter(Boolean).join(" · ")}</div>
                       )}
@@ -2185,10 +2212,13 @@ function RecordTable({
                             variant="outline"
                             className="cursor-pointer"
                             onClick={() => onSendReport?.(row)}
-                            disabled={getActionLoading?.(row.id) !== undefined}
+                            disabled={getActionLoading?.(row.id) !== undefined || !row.clinicianId}
+                            title={!row.clinicianId ? "No clinician is assigned to this order" : undefined}
                           >
                             {getActionLoading?.(row.id) === "send" ? (
                               <><Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />Sending...</>
+                            ) : !row.clinicianId ? (
+                              <><Mail className="mr-1 h-3.5 w-3.5" />No clinician</>
                             ) : (
                               <><Mail className="mr-1 h-3.5 w-3.5" />Send</>
                             )}
