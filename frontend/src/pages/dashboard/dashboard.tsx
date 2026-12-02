@@ -32,7 +32,7 @@ import { Badge } from "@/components/ui/badge";
 import { Breadcrumb } from "@/components/refine-ui/layout/breadcrumb";
 import { Button } from "@/components/ui/button";
 
-const API_URL = import.meta.env.VITE_API_URL || "http://localhost:8000";
+import { API_URL } from "@/providers/constants";
 
 type Identity = { name?: string; email: string; role: string };
 type DashboardData = {
