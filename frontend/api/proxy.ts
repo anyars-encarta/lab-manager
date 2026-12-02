@@ -30,8 +30,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     ? `/${queryPath.replace(/^\/+/, "")}`
     : "/";
   const targetUrl = new URL(`${backendUrl}/api${path}`);
-  const urlSearch = typeof req.url === "string" ? req.url.split("?")[1] : "";
-  if (urlSearch) targetUrl.search = urlSearch;
+  for (const [name, value] of Object.entries(req.query || {})) {
+    if (name === "path") continue;
+    if (Array.isArray(value)) {
+      for (const item of value) targetUrl.searchParams.append(name, item);
+    } else {
+      targetUrl.searchParams.set(name, value);
+    }
+  }
 
   const headers = new Headers();
   for (const [name, value] of Object.entries(req.headers)) {

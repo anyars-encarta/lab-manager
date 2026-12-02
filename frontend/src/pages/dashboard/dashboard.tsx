@@ -91,7 +91,11 @@ export function Dashboard() {
       if (!response.ok) throw new Error(`Dashboard request failed (${response.status})`);
       const data = await response.json();
       if (generation === dashboardGeneration.current) {
-        setDashboard(data);
+        setDashboard(
+          data && typeof data === "object" && "kpis" in data
+            ? data as DashboardData
+            : null,
+        );
         setDashboardLoaded(true);
       }
     } catch (error) {
@@ -132,15 +136,15 @@ export function Dashboard() {
   }, []);
 
   const cards = [
-    { title: "Registered patients", value: dashboard?.kpis.patients ?? "—", detail: "All registered patients", icon: Users, color: "text-sky-600", bg: "bg-sky-50 dark:bg-sky-950/30" },
-    { title: "Active investigations", value: dashboard?.kpis.activeInvestigations ?? "—", detail: "Available test services", icon: Microscope, color: "text-indigo-600", bg: "bg-indigo-50 dark:bg-indigo-950/30" },
-    { title: "Laboratory orders", value: dashboard?.kpis.totalOrders ?? "—", detail: "Last 30 days", icon: ClipboardCheck, color: "text-blue-600", bg: "bg-blue-50 dark:bg-blue-950/30" },
-    { title: "Completed reports", value: dashboard?.kpis.completed ?? "—", detail: "Completed orders created in 30 days", icon: FlaskConical, color: "text-emerald-600", bg: "bg-emerald-50 dark:bg-emerald-950/30" },
-    { title: "Pending workflow", value: dashboard?.kpis.pending ?? "—", detail: "Orders not released", icon: Activity, color: "text-amber-600", bg: "bg-amber-50 dark:bg-amber-950/30" },
-    { title: "Insured orders", value: dashboard?.kpis.insuredOrders ?? "—", detail: "NHIS/insured requests", icon: ShieldCheck, color: "text-cyan-600", bg: "bg-cyan-50 dark:bg-cyan-950/30" },
-    { title: "Revenue collected", value: dashboard ? `GH₵ ${Number(dashboard.kpis.payments).toLocaleString(undefined, { maximumFractionDigits: 2 })}` : "—", detail: "Payments received in 30 days", icon: Banknote, color: "text-violet-600", bg: "bg-violet-50 dark:bg-violet-950/30" },
-    { title: "Outstanding balance", value: dashboard ? `GH₵ ${Number(dashboard.kpis.outstanding).toLocaleString(undefined, { maximumFractionDigits: 2 })}` : "—", detail: "Unpaid order balances", icon: CreditCard, color: "text-rose-600", bg: "bg-rose-50 dark:bg-rose-950/30" },
-    { title: "Result entries", value: dashboard?.kpis.resultEntries ?? "—", detail: "Entered in 30 days", icon: HeartPulse, color: "text-fuchsia-600", bg: "bg-fuchsia-50 dark:bg-fuchsia-950/30" },
+    { title: "Registered patients", value: dashboard?.kpis?.patients ?? "—", detail: "All registered patients", icon: Users, color: "text-sky-600", bg: "bg-sky-50 dark:bg-sky-950/30" },
+    { title: "Active investigations", value: dashboard?.kpis?.activeInvestigations ?? "—", detail: "Available test services", icon: Microscope, color: "text-indigo-600", bg: "bg-indigo-50 dark:bg-indigo-950/30" },
+    { title: "Laboratory orders", value: dashboard?.kpis?.totalOrders ?? "—", detail: "Last 30 days", icon: ClipboardCheck, color: "text-blue-600", bg: "bg-blue-50 dark:bg-blue-950/30" },
+    { title: "Completed reports", value: dashboard?.kpis?.completed ?? "—", detail: "Completed orders created in 30 days", icon: FlaskConical, color: "text-emerald-600", bg: "bg-emerald-50 dark:bg-emerald-950/30" },
+    { title: "Pending workflow", value: dashboard?.kpis?.pending ?? "—", detail: "Orders not released", icon: Activity, color: "text-amber-600", bg: "bg-amber-50 dark:bg-amber-950/30" },
+    { title: "Insured orders", value: dashboard?.kpis?.insuredOrders ?? "—", detail: "NHIS/insured requests", icon: ShieldCheck, color: "text-cyan-600", bg: "bg-cyan-50 dark:bg-cyan-950/30" },
+    { title: "Revenue collected", value: dashboard?.kpis ? `GH₵ ${Number(dashboard.kpis.payments).toLocaleString(undefined, { maximumFractionDigits: 2 })}` : "—", detail: "Payments received in 30 days", icon: Banknote, color: "text-violet-600", bg: "bg-violet-50 dark:bg-violet-950/30" },
+    { title: "Outstanding balance", value: dashboard?.kpis ? `GH₵ ${Number(dashboard.kpis.outstanding).toLocaleString(undefined, { maximumFractionDigits: 2 })}` : "—", detail: "Unpaid order balances", icon: CreditCard, color: "text-rose-600", bg: "bg-rose-50 dark:bg-rose-950/30" },
+    { title: "Result entries", value: dashboard?.kpis?.resultEntries ?? "—", detail: "Entered in 30 days", icon: HeartPulse, color: "text-fuchsia-600", bg: "bg-fuchsia-50 dark:bg-fuchsia-950/30" },
   ];
 
   return (
