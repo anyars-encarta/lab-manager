@@ -65,5 +65,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   res.setHeader("content-type", contentType);
   const setCookie = upstream.headers.get("set-cookie");
   if (setCookie) res.setHeader("set-cookie", setCookie);
-  res.status(upstream.status).send(new Uint8Array(await upstream.arrayBuffer()));
+  const responseBody = await upstream.arrayBuffer();
+  if (contentType.includes("application/json") || contentType.includes("text/")) {
+    res.status(upstream.status).send(Buffer.from(responseBody).toString("utf8"));
+  } else {
+    res.status(upstream.status).send(Buffer.from(responseBody));
+  }
 }
