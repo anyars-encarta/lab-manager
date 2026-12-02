@@ -1,6 +1,9 @@
 const normalizeBaseUrl = (value: string) => value.trim().replace(/\/+$/, "");
 
 const resolveApiBaseUrl = () => {
+  if (import.meta.env.PROD && typeof window !== "undefined") {
+    return normalizeBaseUrl(window.location.origin);
+  }
   const rawBaseUrl = import.meta.env.VITE_API_URL?.trim();
   return rawBaseUrl && rawBaseUrl.length > 0 ? normalizeBaseUrl(rawBaseUrl) : "";
 };

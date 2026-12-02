@@ -1,3 +1,4 @@
-const configuredApiUrl = import.meta.env.VITE_API_URL?.trim();
 export const API_URL =
-  configuredApiUrl || "http://localhost:8000";
+  import.meta.env.PROD && typeof window !== "undefined"
+    ? window.location.origin
+    : import.meta.env.VITE_API_URL?.trim() || "http://localhost:8000";
