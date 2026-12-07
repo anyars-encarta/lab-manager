@@ -1483,14 +1483,19 @@ api.get("/payments/paystack/config", requireRole("admin", "account"), asyncRoute
 
 api.post("/orders/:id/payments", requireRole("admin", "account"), asyncRoute(async (req, res) => {
   const body = z.object({
-    amount: z.coerce.number().positive(),
+    amount: z.coerce.number().min(0),
+    discountAmount: z.coerce.number().min(0).optional().default(0),
     method: z.enum(["cash", "card", "mobile_money", "bank", "insurance"]),
     reference: z.string().optional(),
   }).parse(req.body);
   const order = await db.query.labOrders.findFirst({ where: eq(labOrders.id, String(req.params.id)) });
   if (!order) return res.status(404).json({ error: "Order not found" });
+  if (body.amount <= 0 && body.discountAmount <= 0) {
+    return res.status(400).json({ error: "Enter a payment amount or discount amount" });
+  }
 
   if (body.method === "mobile_money") {
+    if (body.amount <= 0) return res.status(400).json({ error: "Paystack payment amount must be greater than zero" });
     if (!body.reference) return res.status(400).json({ error: "Paystack payment reference is required" });
     if (!PAYSTACK_BUSINESS_SECRET_KEY) return res.status(500).json({ error: "Paystack is not configured" });
     const verifyResponse = await fetchWithTimeout(
@@ -1534,22 +1539,25 @@ api.post("/orders/:id/payments", requireRole("admin", "account"), asyncRoute(asy
 
       const paid = numberValue(lockedOrder.paidAmount);
       const total = numberValue(lockedOrder.totalAmount);
-      if (paid + body.amount > total) {
-        throw Object.assign(new Error("Payment exceeds outstanding balance"), { statusCode: 400 });
+      if (paid + body.amount + body.discountAmount > total) {
+        throw Object.assign(new Error("Payment and discount exceed outstanding balance"), { statusCode: 400 });
       }
       const newPaid = paid + body.amount;
+      const newTotal = total - body.discountAmount;
       const [payment] = await tx.insert(payments).values({
         receiptNumber: prefixNumber("RCP"),
         orderId: lockedOrder.id,
         amount: body.amount.toFixed(2),
+        discountAmount: body.discountAmount.toFixed(2),
         method: body.method,
         reference: body.reference,
         receivedBy: req.appUser!.id,
       }).returning();
       await tx.update(labOrders).set({
+        totalAmount: newTotal.toFixed(2),
         paidAmount: newPaid.toFixed(2),
-        paymentStatus: newPaid >= total ? "paid" : "partial",
-        status: newPaid >= total ? "processing" : "awaiting_payment",
+        paymentStatus: newPaid >= newTotal ? "paid" : "partial",
+        status: newPaid >= newTotal ? "processing" : "awaiting_payment",
       }).where(eq(labOrders.id, lockedOrder.id));
       return payment;
     });
@@ -1613,6 +1621,9 @@ api.get("/payments/:id/receipt", asyncRoute(async (req, res) => {
   pdf.text(`Date: ${payment.receivedAt.toLocaleString()}`);
   pdf.moveDown();
   pdf.text(`Amount paid: GH${String.fromCharCode(162)} ${numberValue(payment.amount).toFixed(2)}`, { continued: false });
+  if (numberValue(payment.discountAmount) > 0) {
+    pdf.text(`Discount applied: GH${String.fromCharCode(162)} ${numberValue(payment.discountAmount).toFixed(2)}`);
+  }
   pdf.text(`Payment mode: ${payment.method.replace("_", " ").toUpperCase()}`);
   if (payment.reference) pdf.text(`Reference: ${payment.reference}`);
   const orderPayments = await db.select().from(payments)

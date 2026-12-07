@@ -282,6 +282,7 @@ export const payments = pgTable("payments", {
   receiptNumber: varchar("receipt_number", { length: 50 }).notNull().unique(),
   orderId: uuid("order_id").notNull().references(() => labOrders.id),
   amount: numeric("amount", { precision: 12, scale: 2 }).notNull(),
+  discountAmount: numeric("discount_amount", { precision: 12, scale: 2 }).notNull().default("0"),
   method: varchar("method", { length: 30 }).notNull(),
   reference: varchar("reference", { length: 100 }),
   receivedBy: text("received_by").notNull().references(() => users.id),

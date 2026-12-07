@@ -147,6 +147,7 @@ export function LaboratoryWorkspace({ section }: Props) {
   const [paymentOrder, setPaymentOrder] = useState<any>(null);
   const [paymentMethod, setPaymentMethod] = useState("cash");
   const [paymentAmount, setPaymentAmount] = useState("");
+  const [paymentDiscount, setPaymentDiscount] = useState("");
   const [paymentReference, setPaymentReference] = useState("");
   const [paystackReference, setPaystackReference] = useState<{
     orderId: string;
@@ -654,6 +655,7 @@ export function LaboratoryWorkspace({ section }: Props) {
     setPaymentOrder(detailedOrder);
     setPaymentMethod("cash");
     setPaymentAmount(outstanding.toFixed(2));
+    setPaymentDiscount("0");
     setPaymentReference("");
     setPaystackReference(null);
     setPaymentError("");
@@ -668,8 +670,25 @@ export function LaboratoryWorkspace({ section }: Props) {
   const recordPayment = async (reference?: string) => {
     if (!paymentOrder) return;
     const amount = Number(paymentAmount);
-    if (!Number.isFinite(amount) || amount <= 0) {
+    const discountAmount = Number(paymentDiscount || "0");
+    const outstanding = Math.max(
+      0,
+      Number(paymentOrder.totalAmount || 0) - Number(paymentOrder.paidAmount || 0),
+    );
+    if (!Number.isFinite(amount) || amount < 0) {
       setPaymentError("Enter a valid payment amount.");
+      return;
+    }
+    if (!Number.isFinite(discountAmount) || discountAmount < 0) {
+      setPaymentError("Enter a valid discount amount.");
+      return;
+    }
+    if (amount <= 0 && discountAmount <= 0) {
+      setPaymentError("Enter a payment amount or discount amount.");
+      return;
+    }
+    if (amount + discountAmount > outstanding) {
+      setPaymentError("Payment and discount exceed outstanding balance.");
       return;
     }
     setPaymentSaving(true);
@@ -683,6 +702,7 @@ export function LaboratoryWorkspace({ section }: Props) {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             amount,
+            discountAmount,
             method: paymentMethod,
             reference: reference || paymentReference || undefined,
           }),
@@ -734,8 +754,13 @@ export function LaboratoryWorkspace({ section }: Props) {
     }
     try {
       const amount = Number(paymentAmount);
+      const discountAmount = Number(paymentDiscount || "0");
       if (!Number.isFinite(amount) || amount <= 0) {
-        setPaymentError("Enter a valid payment amount.");
+        setPaymentError("Enter a valid mobile money payment amount.");
+        return;
+      }
+      if (!Number.isFinite(discountAmount) || discountAmount < 0) {
+        setPaymentError("Enter a valid discount amount.");
         return;
       }
       const configResponse = await fetch(
@@ -1738,11 +1763,25 @@ export function LaboratoryWorkspace({ section }: Props) {
               <Input
                 id="paymentAmount"
                 type="number"
-                min="0.01"
+                min="0"
                 step="0.01"
                 value={paymentAmount}
                 onChange={(event) => {
                   setPaymentAmount(event.target.value);
+                  setPaystackReference(null);
+                }}
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="paymentDiscount">Discount (GH₵)</Label>
+              <Input
+                id="paymentDiscount"
+                type="number"
+                min="0"
+                step="0.01"
+                value={paymentDiscount}
+                onChange={(event) => {
+                  setPaymentDiscount(event.target.value);
                   setPaystackReference(null);
                 }}
               />
@@ -1780,7 +1819,13 @@ export function LaboratoryWorkspace({ section }: Props) {
               type="button"
               className="cursor-pointer"
               onClick={() => void startPayment()}
-              disabled={paymentSaving || Number(paymentAmount) <= 0}
+              disabled={
+                paymentSaving ||
+                (!Number.isFinite(Number(paymentAmount)) || Number(paymentAmount) < 0) ||
+                (!Number.isFinite(Number(paymentDiscount || "0")) || Number(paymentDiscount || "0") < 0) ||
+                (Number(paymentAmount) <= 0 && Number(paymentDiscount || "0") <= 0) ||
+                (paymentMethod === "mobile_money" && Number(paymentAmount) <= 0)
+              }
             >
               {paymentSaving
                 ? "Processing..."
