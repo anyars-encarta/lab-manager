@@ -1272,7 +1272,12 @@ export function LaboratoryWorkspace({ section }: Props) {
                       <>
                         <FacilityField facilities={facilities} />
                         <PatientField patients={patients} />
-                        <WorkspaceClinicianSelect clinicians={clinicians} value={clinicianId} onChange={setClinicianId} />
+                        <WorkspaceClinicianSelect
+                          clinicians={clinicians}
+                          loading={clinicianDirectoryLoading}
+                          value={clinicianId}
+                          onChange={setClinicianId}
+                        />
                         <Field name="claimCheckCode" label="Claims Check Code (CCC)" />
                         <InvestigationField investigations={investigations} />
                       </>
@@ -1355,7 +1360,7 @@ export function LaboratoryWorkspace({ section }: Props) {
       ) : (
         <Card className="animate-in fade-in slide-in-from-bottom-2 duration-500">
           <CardHeader className="border-b">
-            <div className="flex items-center justify-between gap-3">
+            <div className="flex flex-col xl:flex-row items-start xl:items-center justify-between gap-3">
               <div>
                 <CardTitle className="text-base">Records</CardTitle>
                 <CardDescription>
@@ -1366,7 +1371,7 @@ export function LaboratoryWorkspace({ section }: Props) {
                     : `${filtered.length} record(s)`}
                 </CardDescription>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 {section === "claims" && role === "admin" && (
                   <>
                     <div className="flex items-center gap-2">
@@ -1404,7 +1409,7 @@ export function LaboratoryWorkspace({ section }: Props) {
                     </Button>
                   </>
                 )}
-                <div className="relative w-full max-w-xs">
+                <div className="relative w-full max-w-lg">
                   <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
                   <Input
                     className="pl-9"
@@ -1842,10 +1847,12 @@ export function LaboratoryWorkspace({ section }: Props) {
 
 function WorkspaceClinicianSelect({
   clinicians,
+  loading,
   value,
   onChange,
 }: {
   clinicians: any[];
+  loading: boolean;
   value: string;
   onChange: (value: string) => void;
 }) {
@@ -1863,18 +1870,34 @@ function WorkspaceClinicianSelect({
       <Label>Clinician <span className="text-destructive">*</span></Label>
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger asChild>
-          <Button type="button" variant="outline" role="combobox" className="w-full justify-between">
+          <Button
+            type="button"
+            variant="outline"
+            role="combobox"
+            className="w-full justify-between"
+            disabled={loading}
+          >
             {selected
               ? `${selected.name}${selected.facility?.name ? ` — ${selected.facility.name}${selected.facility.code ? ` (${selected.facility.code})` : ""}` : ""}`
-              : "Search and select clinician"}
+              : loading
+                ? "Loading clinicians..."
+                : "Search and select clinician"}
+            {loading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
             <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
           </Button>
         </PopoverTrigger>
         <PopoverContent className="w-(--radix-popover-trigger-width) p-0" align="start">
           <Command shouldFilter={false}>
-            <CommandInput placeholder="Search name, phone or email..." value={search} onValueChange={setSearch} />
+            <CommandInput
+              placeholder="Search name, phone or email..."
+              value={search}
+              onValueChange={setSearch}
+              disabled={loading}
+            />
             <CommandList>
-              <CommandEmpty>No clinician found.</CommandEmpty>
+              <CommandEmpty>
+                {loading ? "Loading clinicians..." : "No clinician found."}
+              </CommandEmpty>
               <CommandGroup>
                 {filtered.map((clinician) => (
                   <CommandItem key={clinician.id} value={clinician.id} onSelect={() => { onChange(clinician.id); setOpen(false); }}>
