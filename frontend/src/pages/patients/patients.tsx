@@ -147,6 +147,8 @@ export function PatientsPage() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const requestDialogGeneration = useRef(0);
+  const pendingPatientSaves = useRef<Set<string>>(new Set());
+  const patientSaveGeneration = useRef<Map<string, number>>(new Map());
   const editDialogGeneration = useRef(0);
 
   const load = async (loadPage = page, loadPageSize = pageSize, loadSearch = debouncedSearch) => {
@@ -403,6 +405,10 @@ export function PatientsPage() {
     if (!editingPatient) return;
     const generation = editDialogGeneration.current;
     const editingPatientId = editingPatient.id;
+    if (pendingPatientSaves.current.has(editingPatientId)) {
+      setEditingError("A save is already in progress for this patient.");
+      return;
+    }
     if (!editingFacilityId) {
       setEditingError("Select the referring facility.");
       return;
@@ -432,6 +438,9 @@ export function PatientsPage() {
 
     setUpdatingPatient(true);
     setEditingError("");
+    const saveGeneration = (patientSaveGeneration.current.get(editingPatientId) || 0) + 1;
+    patientSaveGeneration.current.set(editingPatientId, saveGeneration);
+    pendingPatientSaves.current.add(editingPatientId);
     try {
       const response = await fetch(`${API_URL}/api/patients/${editingPatientId}`, {
         method: "PATCH",
@@ -453,13 +462,15 @@ export function PatientsPage() {
       });
       const body = await response.json().catch(() => null);
       if (!response.ok) throw new Error(body?.error || "Unable to update patient");
-      setPatients((current) =>
-        current.map((patient) =>
-          patient.id === editingPatientId
-            ? { ...patient, ...body }
-            : patient,
-        ),
-      );
+      if (patientSaveGeneration.current.get(editingPatientId) === saveGeneration) {
+        setPatients((current) =>
+          current.map((patient) =>
+            patient.id === editingPatientId
+              ? { ...patient, ...body }
+              : patient,
+          ),
+        );
+      }
       if (generation === editDialogGeneration.current) {
         toast.success("Patient updated", {
           description: `${firstName} ${lastName} details were saved.`,
@@ -473,6 +484,9 @@ export function PatientsPage() {
         toast.error("Unable to update patient", { description: message });
       }
     } finally {
+      if (patientSaveGeneration.current.get(editingPatientId) === saveGeneration) {
+        pendingPatientSaves.current.delete(editingPatientId);
+      }
       if (generation === editDialogGeneration.current) {
         setUpdatingPatient(false);
       }
@@ -1318,7 +1332,7 @@ export function PatientsPage() {
                 label="Email"
                 type="email"
                 required
-                defaultValue={editingPatient?.email || DEFAULT_PATIENT_EMAIL}
+                defaultValue={editingPatient?.email || ""}
               />
               <div className="space-y-2 sm:col-span-2">
                 <Label htmlFor="address">Address</Label>

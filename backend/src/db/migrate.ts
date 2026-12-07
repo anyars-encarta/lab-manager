@@ -119,7 +119,30 @@ async function bootstrapLegacyDatabaseIfNeeded(db: ReturnType<typeof drizzle>) {
     ...(baselineMillis === BASELINE_0018_MILLIS ? ["has_order_items_result_comment"] : []),
   ];
   const hasAllSkippedChanges = requiredChecks.every((key) => Boolean(schemaState[key]));
-  if (!hasAllSkippedChanges) return;
+  if (!hasAllSkippedChanges) {
+    const checkLabels: Record<string, string> = {
+      has_patients_is_insured: "patients.is_insured column",
+      has_lab_orders_is_insured: "lab_orders.is_insured column",
+      has_clinicians_table: "clinicians table",
+      has_lab_orders_clinician_id: "lab_orders.clinician_id column",
+      has_lab_orders_clinician_fk: "lab_orders.clinician_id foreign key",
+      has_hosting_renewal_table: "hosting_renewal table",
+      has_hosting_renewal_payment_reference: "hosting_renewal.payment_reference column",
+      has_hosting_renewal_payment_ref_uidx: "hosting_renewal_payment_ref_uidx index",
+      has_hosting_renewal_checkout_table: "hosting_renewal_checkout table",
+      has_laboratory_profiles_hosted: "laboratory_profiles.hosted column",
+      has_laboratory_profiles_hosting_expiry_date: "laboratory_profiles.hosting_expiry_date column",
+      has_laboratory_profiles_monthly_renewal_fee: "laboratory_profiles.monthly_renewal_fee column",
+      has_order_items_result_comment: "order_items.result_comment column",
+    };
+    const missing = requiredChecks
+      .filter((key) => !Boolean(schemaState[key]))
+      .map((key) => checkLabels[key] || key);
+    throw new Error(
+      `Legacy schema detected without migration history. Missing required objects for baseline: ${missing.join(", ")}. ` +
+      "Resolve by applying missing schema changes (or restoring the expected legacy schema), then rerun migrations.",
+    );
+  }
 
   await db.execute(sql`
     insert into ${sql.identifier(MIGRATIONS_SCHEMA)}.${sql.identifier(MIGRATIONS_TABLE)} ("hash", "created_at")
@@ -130,6 +153,9 @@ async function bootstrapLegacyDatabaseIfNeeded(db: ReturnType<typeof drizzle>) {
 async function main() {
   if (!process.env.DATABASE_URL) throw new Error("DATABASE_URL is required");
   const db = drizzle(neon(process.env.DATABASE_URL));
+  // Recovery path for legacy databases without journal entries:
+  // 1) If required legacy objects exist, write baseline legacy-bootstrap and continue migrations.
+  // 2) If required objects are missing, stop with an explicit error and do not run baseline 0000 DDL.
   await bootstrapLegacyDatabaseIfNeeded(db);
   await migrate(db, { migrationsFolder: "./drizzle" });
   console.log("Migrations completed");

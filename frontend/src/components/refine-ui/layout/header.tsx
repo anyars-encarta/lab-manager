@@ -363,6 +363,7 @@ const UserDropdown = ({ compact = false }: { compact?: boolean }) => {
                 onChange={(event) => setNewPassword(event.target.value)}
                 placeholder="Minimum 8 characters"
                 toggleLabel="new password"
+                autoComplete="new-password"
               />
             </div>
             <div className="space-y-2">
@@ -373,6 +374,7 @@ const UserDropdown = ({ compact = false }: { compact?: boolean }) => {
                 onChange={(event) => setConfirmNewPassword(event.target.value)}
                 placeholder="Re-enter new password"
                 toggleLabel="confirm new password"
+                autoComplete="new-password"
               />
             </div>
           </div>

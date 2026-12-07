@@ -1534,12 +1534,17 @@ api.post("/orders/:id/payments", requireRole("admin", "account"), asyncRoute(asy
   }).parse(req.body);
   const order = await db.query.labOrders.findFirst({ where: eq(labOrders.id, String(req.params.id)) });
   if (!order) return res.status(404).json({ error: "Order not found" });
-  if (body.amount <= 0 && body.discountAmount <= 0) {
+  const requestedPaymentMinor = toMinorUnits(body.amount);
+  const requestedDiscountMinor = toMinorUnits(body.discountAmount);
+  if (requestedPaymentMinor < 0 || requestedDiscountMinor < 0) {
+    return res.status(400).json({ error: "Enter valid monetary values" });
+  }
+  if (requestedPaymentMinor <= 0 && requestedDiscountMinor <= 0) {
     return res.status(400).json({ error: "Enter a payment amount or discount amount" });
   }
 
   if (body.method === "mobile_money") {
-    if (body.amount <= 0) return res.status(400).json({ error: "Paystack payment amount must be greater than zero" });
+    if (requestedPaymentMinor <= 0) return res.status(400).json({ error: "Paystack payment amount must be greater than zero" });
     if (!body.reference) return res.status(400).json({ error: "Paystack payment reference is required" });
     if (!PAYSTACK_BUSINESS_SECRET_KEY) return res.status(500).json({ error: "Paystack is not configured" });
     const verifyResponse = await fetchWithTimeout(
@@ -1557,7 +1562,7 @@ api.post("/orders/:id/payments", requireRole("admin", "account"), asyncRoute(asy
       };
     } | null;
     const verifiedAmountMinor = Number(verifyBody?.data?.amount || 0);
-    const requestedAmountMinor = toMinorUnits(body.amount);
+    const requestedAmountMinor = requestedPaymentMinor;
     if (!verifyResponse.ok || !verifyBody?.status || verifyBody.data?.status !== "success") {
       return res.status(400).json({ error: "Paystack payment could not be verified" });
     }
@@ -1584,13 +1589,17 @@ api.post("/orders/:id/payments", requireRole("admin", "account"), asyncRoute(asy
 
       const paidMinor = toMinorUnits(lockedOrder.paidAmount);
       const totalMinor = toMinorUnits(lockedOrder.totalAmount);
-      const paymentMinor = toMinorUnits(body.amount);
-      const discountMinor = toMinorUnits(body.discountAmount);
+      const paymentMinor = requestedPaymentMinor;
+      const discountMinor = requestedDiscountMinor;
+      if (paymentMinor <= 0 && discountMinor <= 0) {
+        throw Object.assign(new Error("Enter a payment amount or discount amount"), { statusCode: 400 });
+      }
       if (paidMinor + paymentMinor + discountMinor > totalMinor) {
         throw Object.assign(new Error("Payment and discount exceed outstanding balance"), { statusCode: 400 });
       }
       const newPaidMinor = paidMinor + paymentMinor;
       const newTotalMinor = totalMinor - discountMinor;
+      const receivedAt = new Date();
       const [payment] = await tx.insert(payments).values({
         receiptNumber: prefixNumber("RCP"),
         orderId: lockedOrder.id,
@@ -1599,6 +1608,7 @@ api.post("/orders/:id/payments", requireRole("admin", "account"), asyncRoute(asy
         method: body.method,
         reference: body.reference,
         receivedBy: req.appUser!.id,
+        receivedAt,
       }).returning();
       await tx.update(labOrders).set({
         totalAmount: (newTotalMinor / 100).toFixed(2),
@@ -1627,13 +1637,37 @@ api.post("/orders/:id/payments", requireRole("admin", "account"), asyncRoute(asy
 }));
 
 api.get("/payments/:id/receipt", asyncRoute(async (req, res) => {
-  const payment = await db.query.payments.findFirst({ where: eq(payments.id, String(req.params.id)) });
-  if (!payment) return res.status(404).json({ error: "Payment not found" });
-  const order = await db.query.labOrders.findFirst({ where: eq(labOrders.id, payment.orderId) });
-  if (!order) return res.status(404).json({ error: "Order not found" });
-  const patient = await db.query.patients.findFirst({ where: eq(patients.id, order.patientId) });
-  const profile = (await db.select().from(laboratoryProfiles).limit(1))[0];
-  const receiver = await db.query.users.findFirst({ where: eq(users.id, payment.receivedBy) });
+  let receiptData: {
+    payment: typeof payments.$inferSelect;
+    order: typeof labOrders.$inferSelect;
+    patient: typeof patients.$inferSelect | undefined;
+    profile: typeof laboratoryProfiles.$inferSelect | undefined;
+    receiver: typeof users.$inferSelect | undefined;
+    orderPayments: Array<typeof payments.$inferSelect>;
+  };
+  try {
+    receiptData = await db.transaction(async (tx) => {
+      await tx.execute(sql`set transaction isolation level repeatable read`);
+      const payment = await tx.query.payments.findFirst({ where: eq(payments.id, String(req.params.id)) });
+      if (!payment) throw Object.assign(new Error("Payment not found"), { statusCode: 404 });
+      const order = await tx.query.labOrders.findFirst({ where: eq(labOrders.id, payment.orderId) });
+      if (!order) throw Object.assign(new Error("Order not found"), { statusCode: 404 });
+      const patient = await tx.query.patients.findFirst({ where: eq(patients.id, order.patientId) });
+      const profile = (await tx.select().from(laboratoryProfiles).limit(1))[0];
+      const receiver = await tx.query.users.findFirst({ where: eq(users.id, payment.receivedBy) });
+      const orderPayments = await tx.select().from(payments)
+        .where(eq(payments.orderId, order.id))
+        .orderBy(asc(payments.receivedAt), asc(payments.id));
+      return { payment, order, patient, profile, receiver, orderPayments };
+    });
+  } catch (error) {
+    if (error && typeof error === "object" && "statusCode" in error) {
+      const statusError = error as { statusCode: number; message: string };
+      return res.status(statusError.statusCode).json({ error: statusError.message });
+    }
+    throw error;
+  }
+  const { payment, order, patient, profile, receiver, orderPayments } = receiptData;
 
   res.setHeader("Content-Type", "application/pdf");
   res.setHeader("Content-Disposition", `inline; filename="${payment.receiptNumber}.pdf"`);
@@ -1673,9 +1707,6 @@ api.get("/payments/:id/receipt", asyncRoute(async (req, res) => {
   }
   pdf.text(`Payment mode: ${payment.method.replace("_", " ").toUpperCase()}`);
   if (payment.reference) pdf.text(`Reference: ${payment.reference}`);
-  const orderPayments = await db.select().from(payments)
-    .where(eq(payments.orderId, order.id))
-    .orderBy(asc(payments.receivedAt), asc(payments.id));
   const totalMinorNow = toMinorUnits(order.totalAmount);
   let receivedThroughReceiptMinor = 0;
   let discountAfterReceiptMinor = 0;
@@ -1727,19 +1758,12 @@ api.post("/orders/:orderId/items/:itemId/results", requireRole("admin", "technic
   }).parse(req.body);
   const orderId = String(req.params.orderId);
   const itemId = String(req.params.itemId);
-  const parameterIds = [...new Set(body.results.map((result) => result.parameterId))];
-  const parameterRows = parameterIds.length
-    ? await db.select().from(parameters).where(sql`${parameters.id} in ${parameterIds}`)
-    : [];
+  const seenParameterIds = new Set<string>();
   for (const result of body.results) {
-    const parameter = parameterRows.find((row) => row.id === result.parameterId);
-    if (!parameter) return res.status(400).json({ error: "One or more parameters are invalid" });
-    const trimmedValue = result.value.trim();
-    if (parameter.dataType === "number" && !Number.isFinite(Number(trimmedValue))) {
-      return res.status(400).json({
-        error: `Enter a numeric value for ${parameter.name}`,
-      });
+    if (seenParameterIds.has(result.parameterId)) {
+      return res.status(400).json({ error: "Each parameter can have only one result per item" });
     }
+    seenParameterIds.add(result.parameterId);
   }
   try {
     await db.transaction(async (tx) => {
@@ -1760,29 +1784,33 @@ api.post("/orders/:orderId/items/:itemId/results", requireRole("admin", "technic
     const investigation = await tx.query.investigations.findFirst({
       where: eq(investigations.id, orderItem.investigationId),
     });
-    const activeParameters = investigation
+    const investigationParameters = investigation
       ? await tx.select().from(parameters)
-          .where(and(
-            eq(parameters.investigationId, investigation.id),
-            eq(parameters.active, true),
-          ))
+          .where(eq(parameters.investigationId, investigation.id))
       : [];
-    if (activeParameters.length > 0) {
-      const activeParameterIds = new Set(activeParameters.map((parameter) => parameter.id));
-      const submittedByParameter = new Map(
-        body.results.map((result) => [result.parameterId, result.value.trim()]),
-      );
-      if (body.results.some((result) => !activeParameterIds.has(result.parameterId))) {
+    const investigationParameterIds = new Set(investigationParameters.map((parameter) => parameter.id));
+    if (body.results.some((result) => !investigationParameterIds.has(result.parameterId))) {
+      throw Object.assign(new Error("One or more parameters are invalid"), { statusCode: 400 });
+    }
+    const activeParameters = investigationParameters.filter((parameter) => parameter.active);
+    const submittedByParameter = new Map(
+      body.results.map((result) => [result.parameterId, result.value.trim()]),
+    );
+    if (activeParameters.some((parameter) => !submittedByParameter.get(parameter.id))) {
+      throw Object.assign(new Error("Enter a value for every active parameter"), { statusCode: 400 });
+    }
+    for (const result of body.results) {
+      const parameter = investigationParameters.find((row) => row.id === result.parameterId);
+      if (!parameter) {
         throw Object.assign(new Error("One or more parameters are invalid"), { statusCode: 400 });
       }
-      if (activeParameters.some((parameter) => !submittedByParameter.get(parameter.id))) {
-        throw Object.assign(new Error("Enter a value for every active parameter"), { statusCode: 400 });
+      if (parameter.dataType === "number" && !Number.isFinite(Number(result.value.trim()))) {
+        throw Object.assign(new Error(`Enter a numeric value for ${parameter.name}`), { statusCode: 400 });
       }
     }
     await tx.update(orderItems).set({
       resultComment: body.investigationComment?.trim() || null,
     }).where(eq(orderItems.id, itemId));
-    await tx.delete(resultEntries).where(eq(resultEntries.orderItemId, itemId));
     const order = await tx.query.labOrders.findFirst({ where: eq(labOrders.id, orderItem.orderId) });
     const patient = order
       ? await tx.query.patients.findFirst({ where: eq(patients.id, order.patientId) })
@@ -1797,6 +1825,7 @@ api.post("/orders/:orderId/items/:itemId/results", requireRole("admin", "technic
           .orderBy(asc(parameterReferenceRanges.sortOrder), asc(parameterReferenceRanges.id))
       : [];
     if (body.results.length > 0) {
+      await tx.delete(resultEntries).where(eq(resultEntries.orderItemId, itemId));
       await tx.insert(resultEntries).values(body.results.map((result) => {
         const parameter = parameterRows.find((row) => row.id === result.parameterId);
         let abnormalFlag = result.abnormalFlag;
@@ -2062,12 +2091,14 @@ const buildLaboratoryReport = async (orderId: string) => {
   ensureSpace(84);
   drawSectionTitle("CLIENT INFORMATION");
   const infoY = pdf.y;
-  const infoHeight = 44;
+  const infoHeight = 66;
   const splitX = pageLeft + pageWidth * 0.72;
-  const middleY = infoY + infoHeight / 2;
+  const firstRowY = infoY + infoHeight / 3;
+  const secondRowY = infoY + (infoHeight * 2) / 3;
   pdf.rect(pageLeft, infoY, pageWidth, infoHeight).strokeColor(palette.border).stroke();
   pdf.moveTo(splitX, infoY).lineTo(splitX, infoY + infoHeight).strokeColor(palette.border).stroke();
-  pdf.moveTo(pageLeft, middleY).lineTo(pageRight, middleY).strokeColor(palette.border).stroke();
+  pdf.moveTo(pageLeft, firstRowY).lineTo(pageRight, firstRowY).strokeColor(palette.border).stroke();
+  pdf.moveTo(pageLeft, secondRowY).lineTo(pageRight, secondRowY).strokeColor(palette.border).stroke();
 
   const writeInfoCell = (x: number, y: number, width: number, label: string, value: string) => {
     const labelWidth = Math.min(60, width * 0.28);
@@ -2078,8 +2109,10 @@ const buildLaboratoryReport = async (orderId: string) => {
   };
   writeInfoCell(pageLeft, infoY, splitX - pageLeft, "NAME:", patientName);
   writeInfoCell(splitX, infoY, pageRight - splitX, "AGE:", patientAge);
-  writeInfoCell(pageLeft, middleY, splitX - pageLeft, "FACILITY:", facility?.name || "—");
-  writeInfoCell(splitX, middleY, pageRight - splitX, "SEX:", patientSex || "—");
+  writeInfoCell(pageLeft, firstRowY, splitX - pageLeft, "FACILITY:", facility?.name || "—");
+  writeInfoCell(splitX, firstRowY, pageRight - splitX, "SEX:", patientSex || "—");
+  writeInfoCell(pageLeft, secondRowY, splitX - pageLeft, "PATIENT ID:", patient?.patientNumber || "—");
+  writeInfoCell(splitX, secondRowY, pageRight - splitX, "ORDER NO:", order.orderNumber || "—");
   pdf.y = infoY + infoHeight + 10;
 
   for (const item of items) {

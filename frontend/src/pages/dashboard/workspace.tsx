@@ -152,6 +152,8 @@ export function LaboratoryWorkspace({ section }: Props) {
   const [paystackReference, setPaystackReference] = useState<{
     orderId: string;
     reference: string;
+    method: string;
+    chargedAmountMinor: number;
   } | null>(null);
   const [paymentSaving, setPaymentSaving] = useState(false);
   const [paymentError, setPaymentError] = useState("");
@@ -638,6 +640,38 @@ export function LaboratoryWorkspace({ section }: Props) {
   };
 
   const openPayment = async (order: any) => {
+    const toMinorUnits = (value: unknown) =>
+      Math.round(Number(value || 0) * 100);
+    const storageKey = "lab-manager:paystack-charge";
+    const readStoredPaystackReference = () => {
+      try {
+        const raw = window.localStorage.getItem(storageKey);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw) as {
+          orderId?: string;
+          reference?: string;
+          method?: string;
+          chargedAmountMinor?: number;
+        };
+        if (
+          parsed &&
+          typeof parsed.orderId === "string" &&
+          typeof parsed.reference === "string" &&
+          typeof parsed.method === "string" &&
+          Number.isFinite(parsed.chargedAmountMinor)
+        ) {
+          return {
+            orderId: parsed.orderId,
+            reference: parsed.reference,
+            method: parsed.method,
+            chargedAmountMinor: Number(parsed.chargedAmountMinor),
+          };
+        }
+      } catch {
+        // Ignore invalid persisted checkout state.
+      }
+      return null;
+    };
     setOrderActionLoading((current) => ({ ...current, [order.id]: "payment" }));
     const outstanding = Math.max(
       0,
@@ -657,7 +691,23 @@ export function LaboratoryWorkspace({ section }: Props) {
     setPaymentAmount(outstanding.toFixed(2));
     setPaymentDiscount("0");
     setPaymentReference("");
-    setPaystackReference(null);
+    const storedReference = readStoredPaystackReference();
+    const outstandingMinor = Math.max(
+      0,
+      toMinorUnits(detailedOrder.totalAmount) - toMinorUnits(detailedOrder.paidAmount),
+    );
+    if (
+      storedReference &&
+      storedReference.orderId === detailedOrder.id &&
+      storedReference.method === "mobile_money" &&
+      storedReference.chargedAmountMinor > 0 &&
+      storedReference.chargedAmountMinor <= outstandingMinor
+    ) {
+      setPaystackReference(storedReference);
+      setPaymentAmount((storedReference.chargedAmountMinor / 100).toFixed(2));
+    } else {
+      setPaystackReference(null);
+    }
     setPaymentError("");
     setOrderActionLoading((current) => {
       if (current[order.id] !== "payment") return current;
@@ -715,6 +765,7 @@ export function LaboratoryWorkspace({ section }: Props) {
       const payment = await response.json().catch(() => null);
       if (!response.ok)
         throw new Error(payment?.error || "Unable to receive payment");
+      window.localStorage.removeItem("lab-manager:paystack-charge");
       setPaystackReference(null);
       toast.success("Payment received", {
         description: `Receipt ${payment.receiptNumber} was created.`,
@@ -753,21 +804,25 @@ export function LaboratoryWorkspace({ section }: Props) {
       await recordPayment();
       return;
     }
-    if (paystackReference && paystackReference.orderId === paymentOrder.id) {
+    const toMinorUnits = (value: unknown) =>
+      Math.round(Number(value || 0) * 100);
+    const amount = Number(paymentAmount);
+    const discountAmount = Number(paymentDiscount || "0");
+    const amountMinor = toMinorUnits(amount);
+    const discountMinor = toMinorUnits(discountAmount);
+    const outstandingMinor = Math.max(
+      0,
+      toMinorUnits(paymentOrder.totalAmount) - toMinorUnits(paymentOrder.paidAmount),
+    );
+    if (paystackReference &&
+      paystackReference.orderId === paymentOrder.id &&
+      paystackReference.method === paymentMethod &&
+      paystackReference.chargedAmountMinor === amountMinor &&
+      amountMinor + discountMinor <= outstandingMinor) {
       await recordPayment(paystackReference.reference);
       return;
     }
     try {
-      const amount = Number(paymentAmount);
-      const discountAmount = Number(paymentDiscount || "0");
-      const toMinorUnits = (value: unknown) =>
-        Math.round(Number(value || 0) * 100);
-      const outstandingMinor = Math.max(
-        0,
-        toMinorUnits(paymentOrder.totalAmount) - toMinorUnits(paymentOrder.paidAmount),
-      );
-      const amountMinor = toMinorUnits(amount);
-      const discountMinor = toMinorUnits(discountAmount);
       if (!Number.isFinite(amount) || amount <= 0) {
         setPaymentError("Enter a valid mobile money payment amount.");
         return;
@@ -813,10 +868,14 @@ export function LaboratoryWorkspace({ section }: Props) {
             return;
           }
           const retainedReference = String(reference);
-          setPaystackReference({
+          const retainedCharge = {
             orderId: paymentOrder.id,
             reference: retainedReference,
-          });
+            method: paymentMethod,
+            chargedAmountMinor: amountMinor,
+          };
+          window.localStorage.setItem("lab-manager:paystack-charge", JSON.stringify(retainedCharge));
+          setPaystackReference(retainedCharge);
           void recordPayment(retainedReference);
         },
         onClose: () => toast.info("Paystack checkout closed"),
@@ -1805,7 +1864,6 @@ export function LaboratoryWorkspace({ section }: Props) {
                 value={paymentDiscount}
                 onChange={(event) => {
                   setPaymentDiscount(event.target.value);
-                  setPaystackReference(null);
                 }}
               />
             </div>
