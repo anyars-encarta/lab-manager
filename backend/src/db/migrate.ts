@@ -39,17 +39,87 @@ async function bootstrapLegacyDatabaseIfNeeded(db: ReturnType<typeof drizzle>) {
   const hasLegacySchema = Boolean(legacyRows[0] && legacyRows[0].exists);
   if (!hasLegacySchema) return;
 
-  const commentColumnQuery = await db.execute(sql`
-    select exists(
-      select 1 from information_schema.columns
-      where table_schema = 'public' and table_name = 'order_items' and column_name = 'result_comment'
-    ) as exists
+  const schemaStateQuery = await db.execute(sql`
+    select
+      exists(
+        select 1 from information_schema.columns
+        where table_schema = 'public' and table_name = 'patients' and column_name = 'is_insured'
+      ) as has_patients_is_insured,
+      exists(
+        select 1 from information_schema.columns
+        where table_schema = 'public' and table_name = 'lab_orders' and column_name = 'is_insured'
+      ) as has_lab_orders_is_insured,
+      exists(
+        select 1 from information_schema.tables
+        where table_schema = 'public' and table_name = 'clinicians'
+      ) as has_clinicians_table,
+      exists(
+        select 1 from information_schema.columns
+        where table_schema = 'public' and table_name = 'lab_orders' and column_name = 'clinician_id'
+      ) as has_lab_orders_clinician_id,
+      exists(
+        select 1 from information_schema.table_constraints
+        where table_schema = 'public'
+          and table_name = 'lab_orders'
+          and constraint_name = 'lab_orders_clinician_id_clinicians_id_fk'
+          and constraint_type = 'FOREIGN KEY'
+      ) as has_lab_orders_clinician_fk,
+      exists(
+        select 1 from information_schema.tables
+        where table_schema = 'public' and table_name = 'hosting_renewal'
+      ) as has_hosting_renewal_table,
+      exists(
+        select 1 from information_schema.columns
+        where table_schema = 'public' and table_name = 'hosting_renewal' and column_name = 'payment_reference'
+      ) as has_hosting_renewal_payment_reference,
+      exists(
+        select 1 from pg_indexes
+        where schemaname = 'public' and indexname = 'hosting_renewal_payment_ref_uidx'
+      ) as has_hosting_renewal_payment_ref_uidx,
+      exists(
+        select 1 from information_schema.tables
+        where table_schema = 'public' and table_name = 'hosting_renewal_checkout'
+      ) as has_hosting_renewal_checkout_table,
+      exists(
+        select 1 from information_schema.columns
+        where table_schema = 'public' and table_name = 'laboratory_profiles' and column_name = 'hosted'
+      ) as has_laboratory_profiles_hosted,
+      exists(
+        select 1 from information_schema.columns
+        where table_schema = 'public' and table_name = 'laboratory_profiles' and column_name = 'hosting_expiry_date'
+      ) as has_laboratory_profiles_hosting_expiry_date,
+      exists(
+        select 1 from information_schema.columns
+        where table_schema = 'public' and table_name = 'laboratory_profiles' and column_name = 'monthly_renewal_fee'
+      ) as has_laboratory_profiles_monthly_renewal_fee,
+      exists(
+        select 1 from information_schema.columns
+        where table_schema = 'public' and table_name = 'order_items' and column_name = 'result_comment'
+      ) as has_order_items_result_comment
   `);
-  const commentColumnRows = commentColumnQuery.rows as Array<{ exists: boolean }>;
-  const hasInvestigationCommentColumn = Boolean(commentColumnRows[0] && commentColumnRows[0].exists);
+  const schemaStateRows = schemaStateQuery.rows as Array<Record<string, unknown>>;
+  const schemaState = schemaStateRows[0] || {};
+  const hasInvestigationCommentColumn = Boolean(schemaState.has_order_items_result_comment);
   const baselineMillis = hasInvestigationCommentColumn
     ? BASELINE_0018_MILLIS
     : BASELINE_0017_MILLIS;
+  const requiredChecks = [
+    "has_patients_is_insured",
+    "has_lab_orders_is_insured",
+    "has_clinicians_table",
+    "has_lab_orders_clinician_id",
+    "has_lab_orders_clinician_fk",
+    "has_hosting_renewal_table",
+    "has_hosting_renewal_payment_reference",
+    "has_hosting_renewal_payment_ref_uidx",
+    "has_hosting_renewal_checkout_table",
+    "has_laboratory_profiles_hosted",
+    "has_laboratory_profiles_hosting_expiry_date",
+    "has_laboratory_profiles_monthly_renewal_fee",
+    ...(baselineMillis === BASELINE_0018_MILLIS ? ["has_order_items_result_comment"] : []),
+  ];
+  const hasAllSkippedChanges = requiredChecks.every((key) => Boolean(schemaState[key]));
+  if (!hasAllSkippedChanges) return;
 
   await db.execute(sql`
     insert into ${sql.identifier(MIGRATIONS_SCHEMA)}.${sql.identifier(MIGRATIONS_TABLE)} ("hash", "created_at")

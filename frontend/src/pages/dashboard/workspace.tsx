@@ -671,10 +671,14 @@ export function LaboratoryWorkspace({ section }: Props) {
     if (!paymentOrder) return;
     const amount = Number(paymentAmount);
     const discountAmount = Number(paymentDiscount || "0");
-    const outstanding = Math.max(
+    const toMinorUnits = (value: unknown) =>
+      Math.round(Number(value || 0) * 100);
+    const outstandingMinor = Math.max(
       0,
-      Number(paymentOrder.totalAmount || 0) - Number(paymentOrder.paidAmount || 0),
+      toMinorUnits(paymentOrder.totalAmount) - toMinorUnits(paymentOrder.paidAmount),
     );
+    const amountMinor = toMinorUnits(amount);
+    const discountMinor = toMinorUnits(discountAmount);
     if (!Number.isFinite(amount) || amount < 0) {
       setPaymentError("Enter a valid payment amount.");
       return;
@@ -687,7 +691,7 @@ export function LaboratoryWorkspace({ section }: Props) {
       setPaymentError("Enter a payment amount or discount amount.");
       return;
     }
-    if (amount + discountAmount > outstanding) {
+    if (amountMinor + discountMinor > outstandingMinor) {
       setPaymentError("Payment and discount exceed outstanding balance.");
       return;
     }
@@ -744,6 +748,7 @@ export function LaboratoryWorkspace({ section }: Props) {
   };
 
   const startPayment = async () => {
+    if (!paymentOrder) return;
     if (paymentMethod !== "mobile_money") {
       await recordPayment();
       return;
@@ -755,12 +760,24 @@ export function LaboratoryWorkspace({ section }: Props) {
     try {
       const amount = Number(paymentAmount);
       const discountAmount = Number(paymentDiscount || "0");
+      const toMinorUnits = (value: unknown) =>
+        Math.round(Number(value || 0) * 100);
+      const outstandingMinor = Math.max(
+        0,
+        toMinorUnits(paymentOrder.totalAmount) - toMinorUnits(paymentOrder.paidAmount),
+      );
+      const amountMinor = toMinorUnits(amount);
+      const discountMinor = toMinorUnits(discountAmount);
       if (!Number.isFinite(amount) || amount <= 0) {
         setPaymentError("Enter a valid mobile money payment amount.");
         return;
       }
       if (!Number.isFinite(discountAmount) || discountAmount < 0) {
         setPaymentError("Enter a valid discount amount.");
+        return;
+      }
+      if (amountMinor + discountMinor > outstandingMinor) {
+        setPaymentError("Payment and discount exceed outstanding balance.");
         return;
       }
       const configResponse = await fetch(
@@ -879,14 +896,15 @@ export function LaboratoryWorkspace({ section }: Props) {
     setResultSaving(true);
     setResultError("");
     try {
-      const results = (item.parameters || [])
-        .filter((parameter: any) => parameter.active)
+      const activeParameters = (item.parameters || [])
+        .filter((parameter: any) => parameter.active);
+      const results = activeParameters
         .map((parameter: any) => ({
           parameterId: parameter.id,
           value: resultDraft[`${item.id}:${parameter.id}`]?.value || "",
           remarks: resultDraft[`${item.id}:${parameter.id}`]?.remarks || "",
         }));
-      if (results.some((result: any) => !result.value.trim())) {
+      if (activeParameters.length > 0 && results.some((result: any) => !result.value.trim())) {
         throw new Error("Enter a value for every active parameter");
       }
       const response = await fetch(

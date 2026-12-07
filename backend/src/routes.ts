@@ -278,6 +278,7 @@ publicApi.post("/public/hosting-renewal/confirm", asyncRoute(async (req, res) =>
 }));
 
 const numberValue = (value: unknown) => Number(value ?? 0);
+const toMinorUnits = (value: unknown) => Math.round(numberValue(value) * 100);
 const coveredInvestigationCost = (item: typeof investigations.$inferSelect) =>
   numberValue(item.coveredTariff);
 const xmlEscape = (value: unknown) => String(value ?? "")
@@ -477,14 +478,26 @@ api.patch("/users/me/profile", asyncRoute(async (req, res) => {
     currentPassword: z.string().optional(),
     newPassword: z.string().optional(),
   }).parse(req.body);
-  const currentPassword = body.currentPassword?.trim() || "";
-  const newPassword = body.newPassword?.trim() || "";
+  const currentPassword = body.currentPassword ?? "";
+  const newPassword = body.newPassword ?? "";
   const wantsPasswordChange = currentPassword.length > 0 || newPassword.length > 0;
   if (wantsPasswordChange && (!currentPassword || !newPassword)) {
     return res.status(400).json({ error: "Current password and new password are required to change password" });
   }
   if (newPassword && newPassword.length < 8) {
     return res.status(400).json({ error: "New password must be at least 8 characters" });
+  }
+  const id = req.appUser!.id;
+  if (body.email) {
+    const conflictingEmail = await db.query.users.findFirst({
+      where: and(
+        sql`lower(${users.email}) = lower(${body.email})`,
+        sql`${users.id} <> ${id}`,
+      ),
+    });
+    if (conflictingEmail) {
+      return res.status(409).json({ error: "A user with this email already exists" });
+    }
   }
   if (wantsPasswordChange) {
     try {
@@ -502,13 +515,29 @@ api.patch("/users/me/profile", asyncRoute(async (req, res) => {
       });
     }
   }
-  const id = req.appUser!.id;
-  const [updated] = await db.update(users).set({
-    name: body.name,
-    email: body.email,
-    image: body.image,
-    updatedAt: new Date(),
-  }).where(eq(users.id, id)).returning();
+  let updated;
+  try {
+    [updated] = await db.update(users).set({
+      name: body.name,
+      email: body.email,
+      image: body.image,
+      updatedAt: new Date(),
+    }).where(eq(users.id, id)).returning();
+  } catch (error) {
+    if (error && typeof error === "object" && "code" in error &&
+        (error as { code?: string }).code === "23505") {
+      return res.status(409).json({
+        error: wantsPasswordChange
+          ? "Password was changed, but profile email is already in use"
+          : "A user with this email already exists",
+      });
+    }
+    return res.status(500).json({
+      error: wantsPasswordChange
+        ? "Password was changed, but profile update failed"
+        : "Unable to update profile",
+    });
+  }
   if (!updated) return res.status(404).json({ error: "User not found" });
   res.json({ user: updated });
 }));
@@ -1527,7 +1556,8 @@ api.post("/orders/:id/payments", requireRole("admin", "account"), asyncRoute(asy
         metadata?: { orderId?: string } | null;
       };
     } | null;
-    const verifiedAmount = numberValue(verifyBody?.data?.amount) / 100;
+    const verifiedAmountMinor = Number(verifyBody?.data?.amount || 0);
+    const requestedAmountMinor = toMinorUnits(body.amount);
     if (!verifyResponse.ok || !verifyBody?.status || verifyBody.data?.status !== "success") {
       return res.status(400).json({ error: "Paystack payment could not be verified" });
     }
@@ -1540,7 +1570,7 @@ api.post("/orders/:id/payments", requireRole("admin", "account"), asyncRoute(asy
         verifyBody.data.currency.toUpperCase() !== expectedCurrency) {
       return res.status(400).json({ error: "Verified Paystack currency does not match the order currency" });
     }
-    if (Math.abs(verifiedAmount - body.amount) > 0.001) {
+    if (verifiedAmountMinor !== requestedAmountMinor) {
       return res.status(400).json({ error: "Verified Paystack amount does not match the payment" });
     }
   }
@@ -1552,27 +1582,29 @@ api.post("/orders/:id/payments", requireRole("admin", "account"), asyncRoute(asy
         .for("update");
       if (!lockedOrder) throw Object.assign(new Error("Order not found"), { statusCode: 404 });
 
-      const paid = numberValue(lockedOrder.paidAmount);
-      const total = numberValue(lockedOrder.totalAmount);
-      if (paid + body.amount + body.discountAmount > total) {
+      const paidMinor = toMinorUnits(lockedOrder.paidAmount);
+      const totalMinor = toMinorUnits(lockedOrder.totalAmount);
+      const paymentMinor = toMinorUnits(body.amount);
+      const discountMinor = toMinorUnits(body.discountAmount);
+      if (paidMinor + paymentMinor + discountMinor > totalMinor) {
         throw Object.assign(new Error("Payment and discount exceed outstanding balance"), { statusCode: 400 });
       }
-      const newPaid = paid + body.amount;
-      const newTotal = total - body.discountAmount;
+      const newPaidMinor = paidMinor + paymentMinor;
+      const newTotalMinor = totalMinor - discountMinor;
       const [payment] = await tx.insert(payments).values({
         receiptNumber: prefixNumber("RCP"),
         orderId: lockedOrder.id,
-        amount: body.amount.toFixed(2),
-        discountAmount: body.discountAmount.toFixed(2),
+        amount: (paymentMinor / 100).toFixed(2),
+        discountAmount: (discountMinor / 100).toFixed(2),
         method: body.method,
         reference: body.reference,
         receivedBy: req.appUser!.id,
       }).returning();
       await tx.update(labOrders).set({
-        totalAmount: newTotal.toFixed(2),
-        paidAmount: newPaid.toFixed(2),
-        paymentStatus: newPaid >= newTotal ? "paid" : "partial",
-        status: newPaid >= newTotal ? "processing" : "awaiting_payment",
+        totalAmount: (newTotalMinor / 100).toFixed(2),
+        paidAmount: (newPaidMinor / 100).toFixed(2),
+        paymentStatus: newPaidMinor >= newTotalMinor ? "paid" : "partial",
+        status: newPaidMinor >= newTotalMinor ? "processing" : "awaiting_payment",
       }).where(eq(labOrders.id, lockedOrder.id));
       return payment;
     });
@@ -1644,12 +1676,24 @@ api.get("/payments/:id/receipt", asyncRoute(async (req, res) => {
   const orderPayments = await db.select().from(payments)
     .where(eq(payments.orderId, order.id))
     .orderBy(asc(payments.receivedAt), asc(payments.id));
-  let receivedThroughReceipt = 0;
+  const totalMinorNow = toMinorUnits(order.totalAmount);
+  let receivedThroughReceiptMinor = 0;
+  let discountAfterReceiptMinor = 0;
+  let reachedReceipt = false;
   for (const orderPayment of orderPayments) {
-    receivedThroughReceipt += numberValue(orderPayment.amount);
-    if (orderPayment.id === payment.id) break;
+    const amountMinor = toMinorUnits(orderPayment.amount);
+    const discountMinor = toMinorUnits(orderPayment.discountAmount);
+    if (!reachedReceipt) {
+      receivedThroughReceiptMinor += amountMinor;
+    } else {
+      discountAfterReceiptMinor += discountMinor;
+    }
+    if (orderPayment.id === payment.id) {
+      reachedReceipt = true;
+    }
   }
-  pdf.text(`Outstanding: GH${String.fromCharCode(162)} ${Math.max(0, numberValue(order.totalAmount) - receivedThroughReceipt).toFixed(2)}`);
+  const totalMinorAtReceipt = totalMinorNow + discountAfterReceiptMinor;
+  pdf.text(`Outstanding: GH${String.fromCharCode(162)} ${(Math.max(0, totalMinorAtReceipt - receivedThroughReceiptMinor) / 100).toFixed(2)}`);
   pdf.moveDown();
   pdf.text(`Received by: ${receiver?.name || "Authorized user"}`);
   pdf.moveDown();
@@ -1679,7 +1723,7 @@ api.post("/orders/:orderId/items/:itemId/results", requireRole("admin", "technic
       value: z.string().trim().min(1, "Result values cannot be blank"),
       abnormalFlag: z.enum(["normal", "high", "low", "critical"]).optional(),
       remarks: z.string().optional(),
-    })).min(1),
+    })),
   }).parse(req.body);
   const orderId = String(req.params.orderId);
   const itemId = String(req.params.itemId);
@@ -1713,6 +1757,28 @@ api.post("/orders/:orderId/items/:itemId/results", requireRole("admin", "technic
       where: and(eq(orderItems.id, itemId), eq(orderItems.orderId, orderId)),
     });
     if (!orderItem) throw Object.assign(new Error("Order item not found"), { statusCode: 404 });
+    const investigation = await tx.query.investigations.findFirst({
+      where: eq(investigations.id, orderItem.investigationId),
+    });
+    const activeParameters = investigation
+      ? await tx.select().from(parameters)
+          .where(and(
+            eq(parameters.investigationId, investigation.id),
+            eq(parameters.active, true),
+          ))
+      : [];
+    if (activeParameters.length > 0) {
+      const activeParameterIds = new Set(activeParameters.map((parameter) => parameter.id));
+      const submittedByParameter = new Map(
+        body.results.map((result) => [result.parameterId, result.value.trim()]),
+      );
+      if (body.results.some((result) => !activeParameterIds.has(result.parameterId))) {
+        throw Object.assign(new Error("One or more parameters are invalid"), { statusCode: 400 });
+      }
+      if (activeParameters.some((parameter) => !submittedByParameter.get(parameter.id))) {
+        throw Object.assign(new Error("Enter a value for every active parameter"), { statusCode: 400 });
+      }
+    }
     await tx.update(orderItems).set({
       resultComment: body.investigationComment?.trim() || null,
     }).where(eq(orderItems.id, itemId));
@@ -1730,59 +1796,92 @@ api.post("/orders/:orderId/items/:itemId/results", requireRole("admin", "technic
           .where(sql`${parameterReferenceRanges.parameterId} in ${parameterIds}`)
           .orderBy(asc(parameterReferenceRanges.sortOrder), asc(parameterReferenceRanges.id))
       : [];
-    await tx.insert(resultEntries).values(body.results.map((result) => {
-      const parameter = parameterRows.find((row) => row.id === result.parameterId);
-      let abnormalFlag = result.abnormalFlag;
-      let referenceLow: string | null = null;
-      let referenceHigh: string | null = null;
-      const trimmedValue = result.value.trim();
-      const numericValue = trimmedValue === "" ? NaN : Number(trimmedValue);
-      let matchedRange = null;
-      if (parameter && Number.isFinite(numericValue)) {
-        const patientGender = patient?.gender?.toLowerCase();
-        const age = patient?.dateOfBirth ? calendarAge(patient.dateOfBirth, new Date()) : null;
-        const ageMatchesProfile = (range: typeof parameterReferenceRanges.$inferSelect) =>
-          age === null
-            ? range.ageMin === 0 && range.ageMax === null
-            : age >= range.ageMin &&
-              (range.ageMax === null || age <= range.ageMax);
-        const parameterRanges = rangeRows.filter((range) => range.parameterId === parameter.id);
-        matchedRange =
-          (patientGender
-            ? parameterRanges.find((range) =>
-                range.gender === patientGender && ageMatchesProfile(range))
-            : undefined) ||
-          parameterRanges.find((range) =>
-            range.gender === "all" && ageMatchesProfile(range)) ||
-          null;
+    if (body.results.length > 0) {
+      await tx.insert(resultEntries).values(body.results.map((result) => {
+        const parameter = parameterRows.find((row) => row.id === result.parameterId);
+        let abnormalFlag = result.abnormalFlag;
+        let referenceLow: string | null = null;
+        let referenceHigh: string | null = null;
+        const trimmedValue = result.value.trim();
+        const numericValue = trimmedValue === "" ? NaN : Number(trimmedValue);
+        let matchedRange = null;
+        if (parameter && Number.isFinite(numericValue)) {
+          const patientGender = patient?.gender?.toLowerCase();
+          const age = patient?.dateOfBirth ? calendarAge(patient.dateOfBirth, new Date()) : null;
+          const ageMatchesProfile = (range: typeof parameterReferenceRanges.$inferSelect) =>
+            age === null
+              ? range.ageMin === 0 && range.ageMax === null
+              : age >= range.ageMin &&
+                (range.ageMax === null || age <= range.ageMax);
+          const parameterRanges = rangeRows.filter((range) => range.parameterId === parameter.id);
+          matchedRange =
+            (patientGender
+              ? parameterRanges.find((range) =>
+                  range.gender === patientGender && ageMatchesProfile(range))
+              : undefined) ||
+            parameterRanges.find((range) =>
+              range.gender === "all" && ageMatchesProfile(range)) ||
+            null;
+        }
+        if (parameter?.dataType === "number" && matchedRange && Number.isFinite(numericValue)) {
+          referenceLow = matchedRange.referenceLow;
+          referenceHigh = matchedRange.referenceHigh;
+          if (referenceLow != null && numericValue < Number(referenceLow)) abnormalFlag = "low";
+          else if (referenceHigh != null && numericValue > Number(referenceHigh)) abnormalFlag = "high";
+          else if (referenceLow != null || referenceHigh != null) abnormalFlag = "normal";
+        } else if (parameter?.dataType === "number" && Number.isFinite(numericValue) &&
+                   (parameter.referenceLow != null || parameter.referenceHigh != null)) {
+          referenceLow = parameter.referenceLow;
+          referenceHigh = parameter.referenceHigh;
+          if (referenceLow != null && numericValue < Number(referenceLow)) abnormalFlag = "low";
+          else if (referenceHigh != null && numericValue > Number(referenceHigh)) abnormalFlag = "high";
+          else abnormalFlag = "normal";
+        }
+        return {
+          orderItemId: itemId,
+          parameterId: result.parameterId,
+          value: trimmedValue,
+          abnormalFlag,
+          referenceLow,
+          referenceHigh,
+          remarks: result.remarks,
+          enteredBy: req.appUser!.id,
+        };
+      }));
+    }
+    let orderStatus: "completed" | "processing" = "processing";
+    if (lockedOrder.status === "completed") {
+      const items = await tx.select().from(orderItems)
+        .where(eq(orderItems.orderId, lockedOrder.id));
+      let allCompleted = true;
+      for (const currentItem of items) {
+        const currentInvestigation = await tx.query.investigations.findFirst({
+          where: eq(investigations.id, currentItem.investigationId),
+        });
+        if (!currentInvestigation) continue;
+        const itemParameters = await tx.select().from(parameters)
+          .where(and(
+            eq(parameters.investigationId, currentInvestigation.id),
+            eq(parameters.active, true),
+          ));
+        const existingResults = await tx.select().from(resultEntries)
+          .where(eq(resultEntries.orderItemId, currentItem.id));
+        const capturedIds = new Set(
+          existingResults
+            .filter((entry) => entry.value.trim().length > 0)
+            .map((entry) => entry.parameterId),
+        );
+        if (itemParameters.some((parameter) => !capturedIds.has(parameter.id))) {
+          allCompleted = false;
+          break;
+        }
       }
-      if (parameter?.dataType === "number" && matchedRange && Number.isFinite(numericValue)) {
-        referenceLow = matchedRange.referenceLow;
-        referenceHigh = matchedRange.referenceHigh;
-        if (referenceLow != null && numericValue < Number(referenceLow)) abnormalFlag = "low";
-        else if (referenceHigh != null && numericValue > Number(referenceHigh)) abnormalFlag = "high";
-        else if (referenceLow != null || referenceHigh != null) abnormalFlag = "normal";
-      } else if (parameter?.dataType === "number" && Number.isFinite(numericValue) &&
-                 (parameter.referenceLow != null || parameter.referenceHigh != null)) {
-        referenceLow = parameter.referenceLow;
-        referenceHigh = parameter.referenceHigh;
-        if (referenceLow != null && numericValue < Number(referenceLow)) abnormalFlag = "low";
-        else if (referenceHigh != null && numericValue > Number(referenceHigh)) abnormalFlag = "high";
-        else abnormalFlag = "normal";
+      if (allCompleted) {
+        orderStatus = "completed";
       }
-      return {
-        orderItemId: itemId,
-        parameterId: result.parameterId,
-        value: trimmedValue,
-        abnormalFlag,
-        referenceLow,
-        referenceHigh,
-        remarks: result.remarks,
-        enteredBy: req.appUser!.id,
-      };
-    }));
+    }
     await tx.update(labOrders).set({
-      status: lockedOrder.status === "completed" ? "completed" : "processing",
+      status: orderStatus,
     }).where(eq(labOrders.id, orderId));
     });
   } catch (error) {
@@ -2029,11 +2128,17 @@ const buildLaboratoryReport = async (orderId: string) => {
       ? resultRows.map((row) => {
           const parameter = parameterById.get(row.parameterId);
           const valueWithUnit = `${row.value}${parameter?.unit ? ` ${parameter.unit}` : ""}`;
+          const hasNoNumericBounds = row.referenceLow == null && row.referenceHigh == null;
+          const referenceRangeFallback = parameter?.referenceRange?.trim() || "—";
           return {
             parameter: parameter?.name ?? "Parameter",
             value: valueWithUnit,
-            low: row.referenceLow != null ? String(row.referenceLow) : "—",
-            high: row.referenceHigh != null ? String(row.referenceHigh) : "—",
+            low: hasNoNumericBounds
+              ? referenceRangeFallback
+              : row.referenceLow != null ? String(row.referenceLow) : "—",
+            high: hasNoNumericBounds
+              ? "—"
+              : row.referenceHigh != null ? String(row.referenceHigh) : "—",
             flag: row.abnormalFlag ? row.abnormalFlag.toUpperCase() : "",
           };
         })
@@ -2043,9 +2148,10 @@ const buildLaboratoryReport = async (orderId: string) => {
       const rowValues = [row.parameter, row.value, row.low, row.high, row.flag];
       const rowHeight = Math.max(
         20,
-        ...rowValues.map((value, index) =>
-          Math.ceil(pdf.heightOfString(value, { width: columnWidths[index] - 8, align: "left" }) + 8),
-        ),
+        ...rowValues.map((value, index) => {
+          pdf.font(index === 4 && row.flag ? "Helvetica-Bold" : "Helvetica").fontSize(9);
+          return Math.ceil(pdf.heightOfString(value, { width: columnWidths[index] - 8, align: "left" }) + 8);
+        }),
       );
       if (pdf.y + rowHeight > pageBottom() - 70) {
         pdf.addPage();

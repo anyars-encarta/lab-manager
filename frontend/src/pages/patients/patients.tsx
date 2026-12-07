@@ -147,6 +147,7 @@ export function PatientsPage() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const requestDialogGeneration = useRef(0);
+  const editDialogGeneration = useRef(0);
 
   const load = async (loadPage = page, loadPageSize = pageSize, loadSearch = debouncedSearch) => {
     const generation = ++requestGeneration.current;
@@ -374,6 +375,7 @@ export function PatientsPage() {
   };
 
   const openEditPatient = (patient: Patient) => {
+    ++editDialogGeneration.current;
     setEditingPatient(patient);
     setEditingFacilityId(patient.facilityId);
     const insured = Boolean(patient.isInsured);
@@ -385,6 +387,7 @@ export function PatientsPage() {
   };
 
   const closeEditPatientDialog = () => {
+    ++editDialogGeneration.current;
     setEditDialogOpen(false);
     setEditingPatient(null);
     setEditingFacilityId("");
@@ -392,11 +395,14 @@ export function PatientsPage() {
     setEditingGender("");
     setEditingNhisStatus("");
     setEditingError("");
+    setUpdatingPatient(false);
   };
 
   const submitPatientUpdate = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!editingPatient) return;
+    const generation = editDialogGeneration.current;
+    const editingPatientId = editingPatient.id;
     if (!editingFacilityId) {
       setEditingError("Select the referring facility.");
       return;
@@ -427,7 +433,7 @@ export function PatientsPage() {
     setUpdatingPatient(true);
     setEditingError("");
     try {
-      const response = await fetch(`${API_URL}/api/patients/${editingPatient.id}`, {
+      const response = await fetch(`${API_URL}/api/patients/${editingPatientId}`, {
         method: "PATCH",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
@@ -449,21 +455,27 @@ export function PatientsPage() {
       if (!response.ok) throw new Error(body?.error || "Unable to update patient");
       setPatients((current) =>
         current.map((patient) =>
-          patient.id === editingPatient.id
+          patient.id === editingPatientId
             ? { ...patient, ...body }
             : patient,
         ),
       );
-      toast.success("Patient updated", {
-        description: `${firstName} ${lastName} details were saved.`,
-      });
-      closeEditPatientDialog();
+      if (generation === editDialogGeneration.current) {
+        toast.success("Patient updated", {
+          description: `${firstName} ${lastName} details were saved.`,
+        });
+        closeEditPatientDialog();
+      }
     } catch (updateFailure) {
       const message = updateFailure instanceof Error ? updateFailure.message : "Unable to update patient";
-      setEditingError(message);
-      toast.error("Unable to update patient", { description: message });
+      if (generation === editDialogGeneration.current) {
+        setEditingError(message);
+        toast.error("Unable to update patient", { description: message });
+      }
     } finally {
-      setUpdatingPatient(false);
+      if (generation === editDialogGeneration.current) {
+        setUpdatingPatient(false);
+      }
     }
   };
 
@@ -1260,7 +1272,7 @@ export function PatientsPage() {
           closeEditPatientDialog();
         }}
       >
-        <DialogContent className="sm:max-w-2xl">
+        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
           <form onSubmit={submitPatientUpdate} className="space-y-5">
             <DialogHeader>
               <DialogTitle>Edit patient details</DialogTitle>
@@ -1322,7 +1334,11 @@ export function PatientsPage() {
                   onValueChange={(value) => {
                     const insured = value === "insured";
                     setEditingIsInsured(insured);
-                    if (!insured) setEditingNhisStatus("");
+                    if (insured) {
+                      setEditingNhisStatus((current) => current || "active");
+                    } else {
+                      setEditingNhisStatus("");
+                    }
                   }}
                 >
                   <SelectTrigger>
@@ -1339,7 +1355,7 @@ export function PatientsPage() {
                   <Field name="nhisNumber" label="NHIS number" required defaultValue={editingPatient?.nhisNumber || ""} />
                   <div className="space-y-2">
                     <Label>NHIS status</Label>
-                    <Select value={editingNhisStatus || "active"} onValueChange={setEditingNhisStatus}>
+                    <Select value={editingNhisStatus} onValueChange={setEditingNhisStatus}>
                       <SelectTrigger>
                         <SelectValue placeholder="Select status" />
                       </SelectTrigger>

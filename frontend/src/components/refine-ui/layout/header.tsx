@@ -222,9 +222,9 @@ const UserDropdown = ({ compact = false }: { compact?: boolean }) => {
   };
 
   const saveProfile = async () => {
-    const wantsPasswordChange = currentPassword.trim().length > 0 || newPassword.trim().length > 0 || confirmNewPassword.trim().length > 0;
+    const wantsPasswordChange = currentPassword.length > 0 || newPassword.length > 0 || confirmNewPassword.length > 0;
     if (wantsPasswordChange) {
-      if (!currentPassword.trim() || !newPassword.trim() || !confirmNewPassword.trim()) {
+      if (!currentPassword || !newPassword || !confirmNewPassword) {
         toast.error("Enter current password, new password, and confirm password.");
         return;
       }
@@ -352,6 +352,7 @@ const UserDropdown = ({ compact = false }: { compact?: boolean }) => {
                 value={currentPassword}
                 onChange={(event) => setCurrentPassword(event.target.value)}
                 placeholder="Enter current password to change password"
+                toggleLabel="current password"
               />
             </div>
             <div className="space-y-2">
@@ -361,6 +362,7 @@ const UserDropdown = ({ compact = false }: { compact?: boolean }) => {
                 value={newPassword}
                 onChange={(event) => setNewPassword(event.target.value)}
                 placeholder="Minimum 8 characters"
+                toggleLabel="new password"
               />
             </div>
             <div className="space-y-2">
@@ -370,6 +372,7 @@ const UserDropdown = ({ compact = false }: { compact?: boolean }) => {
                 value={confirmNewPassword}
                 onChange={(event) => setConfirmNewPassword(event.target.value)}
                 placeholder="Re-enter new password"
+                toggleLabel="confirm new password"
               />
             </div>
           </div>
