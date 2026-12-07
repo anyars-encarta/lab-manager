@@ -459,10 +459,39 @@ api.patch("/users/me/profile", asyncRoute(async (req, res) => {
     name: z.string().min(2).optional(),
     email: z.email().optional(),
     image: z.string().nullable().optional(),
+    currentPassword: z.string().optional(),
+    newPassword: z.string().optional(),
   }).parse(req.body);
+  const currentPassword = body.currentPassword?.trim() || "";
+  const newPassword = body.newPassword?.trim() || "";
+  const wantsPasswordChange = currentPassword.length > 0 || newPassword.length > 0;
+  if (wantsPasswordChange && (!currentPassword || !newPassword)) {
+    return res.status(400).json({ error: "Current password and new password are required to change password" });
+  }
+  if (newPassword && newPassword.length < 8) {
+    return res.status(400).json({ error: "New password must be at least 8 characters" });
+  }
+  if (wantsPasswordChange) {
+    try {
+      await auth.api.changePassword({
+        headers: new Headers(req.headers as Record<string, string>),
+        body: {
+          currentPassword,
+          newPassword,
+          revokeOtherSessions: false,
+        },
+      });
+    } catch (error) {
+      return res.status(400).json({
+        error: error instanceof Error ? error.message : "Unable to change password",
+      });
+    }
+  }
   const id = req.appUser!.id;
   const [updated] = await db.update(users).set({
-    ...body,
+    name: body.name,
+    email: body.email,
+    image: body.image,
     updatedAt: new Date(),
   }).where(eq(users.id, id)).returning();
   if (!updated) return res.status(404).json({ error: "User not found" });
