@@ -3,6 +3,7 @@ import {
   Check,
   CheckCircle2,
   ChevronsUpDown,
+  Pencil,
   Plus,
   Search,
   UserRoundPlus,
@@ -80,10 +81,13 @@ type Investigation = {
 };
 type Patient = {
   id: string;
+  facilityId: string;
   patientNumber: string;
   firstName: string;
   lastName: string;
   phone?: string;
+  email?: string;
+  address?: string;
   nhisNumber?: string;
   nhisStatus?: string;
   isInsured?: boolean;
@@ -121,6 +125,14 @@ export function PatientsPage() {
   const [requestDialogOpen, setRequestDialogOpen] = useState(false);
   const [requestPatient, setRequestPatient] = useState<Patient | null>(null);
   const [requestFacilityId, setRequestFacilityId] = useState("");
+  const [editDialogOpen, setEditDialogOpen] = useState(false);
+  const [editingPatient, setEditingPatient] = useState<Patient | null>(null);
+  const [editingFacilityId, setEditingFacilityId] = useState("");
+  const [editingIsInsured, setEditingIsInsured] = useState(false);
+  const [editingGender, setEditingGender] = useState("");
+  const [editingNhisStatus, setEditingNhisStatus] = useState("");
+  const [updatingPatient, setUpdatingPatient] = useState(false);
+  const [editingError, setEditingError] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState<{
@@ -350,6 +362,103 @@ export function PatientsPage() {
     setInvestigationSearch("");
     setError("");
     setRequestDialogOpen(true);
+  };
+
+  const formatDateForInput = (value?: string) => {
+    if (!value) return "";
+    const parsed = new Date(value);
+    if (Number.isNaN(parsed.getTime())) return "";
+    return parsed.toISOString().slice(0, 10);
+  };
+
+  const openEditPatient = (patient: Patient) => {
+    setEditingPatient(patient);
+    setEditingFacilityId(patient.facilityId);
+    const insured = Boolean(patient.isInsured);
+    setEditingIsInsured(insured);
+    setEditingGender(patient.gender || "");
+    setEditingNhisStatus(insured ? patient.nhisStatus || "active" : "");
+    setEditingError("");
+    setEditDialogOpen(true);
+  };
+
+  const closeEditPatientDialog = () => {
+    setEditDialogOpen(false);
+    setEditingPatient(null);
+    setEditingFacilityId("");
+    setEditingIsInsured(false);
+    setEditingGender("");
+    setEditingNhisStatus("");
+    setEditingError("");
+  };
+
+  const submitPatientUpdate = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!editingPatient) return;
+    if (!editingFacilityId) {
+      setEditingError("Select the referring facility.");
+      return;
+    }
+
+    const form = new FormData(event.currentTarget);
+    const firstName = String(form.get("firstName") || "").trim();
+    const lastName = String(form.get("lastName") || "").trim();
+    const dateOfBirth = String(form.get("dateOfBirth") || "").trim();
+    const phone = String(form.get("phone") || "").trim();
+    const email = String(form.get("email") || "").trim();
+    const address = String(form.get("address") || "").trim();
+    const nhisNumber = String(form.get("nhisNumber") || "").trim();
+
+    if (!firstName || !lastName) {
+      setEditingError("First name and last name are required.");
+      return;
+    }
+    if (editingIsInsured && (!nhisNumber || !editingNhisStatus)) {
+      setEditingError("NHIS number and NHIS status are required for insured patients.");
+      return;
+    }
+
+    setUpdatingPatient(true);
+    setEditingError("");
+    try {
+      const response = await fetch(`${API_URL}/api/patients/${editingPatient.id}`, {
+        method: "PATCH",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          facilityId: editingFacilityId,
+          firstName,
+          lastName,
+          dateOfBirth: dateOfBirth || undefined,
+          gender: editingGender || undefined,
+          phone: phone || undefined,
+          email: email || undefined,
+          address: address || undefined,
+          isInsured: editingIsInsured,
+          nhisNumber: editingIsInsured ? nhisNumber : undefined,
+          nhisStatus: editingIsInsured ? editingNhisStatus : undefined,
+        }),
+      });
+      const body = await response.json().catch(() => null);
+      if (!response.ok) throw new Error(body?.error || "Unable to update patient");
+      setPatients((current) =>
+        current.map((patient) =>
+          patient.id === editingPatient.id
+            ? { ...patient, ...body }
+            : patient,
+        ),
+      );
+      toast.success("Patient updated", {
+        description: `${firstName} ${lastName} details were saved.`,
+      });
+      closeEditPatientDialog();
+    } catch (updateFailure) {
+      const message = updateFailure instanceof Error ? updateFailure.message : "Unable to update patient";
+      setEditingError(message);
+      toast.error("Unable to update patient", { description: message });
+    } finally {
+      setUpdatingPatient(false);
+    }
   };
 
   const submitExistingRequest = async (
@@ -1123,6 +1232,123 @@ export function PatientsPage() {
         </DialogContent>
       </Dialog>
 
+      <Dialog
+        open={editDialogOpen}
+        onOpenChange={(open) => {
+          if (open) {
+            setEditDialogOpen(true);
+            setEditingError("");
+            return;
+          }
+          closeEditPatientDialog();
+        }}
+      >
+        <DialogContent className="sm:max-w-2xl">
+          <form onSubmit={submitPatientUpdate} className="space-y-5">
+            <DialogHeader>
+              <DialogTitle>Edit patient details</DialogTitle>
+              <DialogDescription>
+                Update demographic and insurance details for this patient.
+              </DialogDescription>
+            </DialogHeader>
+
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div className="space-y-2 sm:col-span-2">
+                <Label>Referring facility</Label>
+                <FacilitySelect
+                  facilities={facilities}
+                  value={editingFacilityId}
+                  onChange={setEditingFacilityId}
+                />
+              </div>
+              <Field name="firstName" label="First name" required defaultValue={editingPatient?.firstName || ""} />
+              <Field name="lastName" label="Last name" required defaultValue={editingPatient?.lastName || ""} />
+              <Field
+                name="dateOfBirth"
+                label="Date of birth"
+                type="date"
+                defaultValue={formatDateForInput(editingPatient?.dateOfBirth)}
+              />
+              <div className="space-y-2">
+                <Label>Gender</Label>
+                <Select value={editingGender || "unspecified"} onValueChange={(value) => setEditingGender(value === "unspecified" ? "" : value)}>
+                  <SelectTrigger>
+                    <SelectValue placeholder="Select gender" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="unspecified">Unspecified</SelectItem>
+                    <SelectItem value="female">Female</SelectItem>
+                    <SelectItem value="male">Male</SelectItem>
+                    <SelectItem value="other">Other</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <Field name="phone" label="Phone" defaultValue={editingPatient?.phone || ""} />
+              <Field name="email" label="Email" type="email" defaultValue={editingPatient?.email || ""} />
+              <div className="space-y-2 sm:col-span-2">
+                <Label htmlFor="address">Address</Label>
+                <Input id="address" name="address" defaultValue={editingPatient?.address || ""} />
+              </div>
+            </div>
+
+            <div className="space-y-3 rounded-lg border p-4">
+              <div className="space-y-2">
+                <Label>Patient insurance</Label>
+                <Select
+                  value={editingIsInsured ? "insured" : "non_insured"}
+                  onValueChange={(value) => {
+                    const insured = value === "insured";
+                    setEditingIsInsured(insured);
+                    if (!insured) setEditingNhisStatus("");
+                  }}
+                >
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="non_insured">Non-insured patient</SelectItem>
+                    <SelectItem value="insured">Insured patient</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              {editingIsInsured && (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <Field name="nhisNumber" label="NHIS number" required defaultValue={editingPatient?.nhisNumber || ""} />
+                  <div className="space-y-2">
+                    <Label>NHIS status</Label>
+                    <Select value={editingNhisStatus || "active"} onValueChange={setEditingNhisStatus}>
+                      <SelectTrigger>
+                        <SelectValue placeholder="Select status" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="active">Active</SelectItem>
+                        <SelectItem value="inactive">Inactive</SelectItem>
+                        <SelectItem value="not_eligible">Not eligible</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {editingError && (
+              <p className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+                {editingError}
+              </p>
+            )}
+
+            <DialogFooter>
+              <Button type="button" variant="outline" className="cursor-pointer" onClick={closeEditPatientDialog}>
+                Cancel
+              </Button>
+              <Button type="submit" className="cursor-pointer" disabled={updatingPatient}>
+                {updatingPatient ? "Saving..." : "Save changes"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
       {loadError && (
         <div className="flex items-center justify-between rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm">
           <span>{loadError}</span>
@@ -1186,14 +1412,25 @@ export function PatientsPage() {
                       {new Date(patient.createdAt).toLocaleDateString()}
                     </TableCell>
                     <TableCell className="text-right">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="cursor-pointer"
-                        onClick={() => openExistingRequest(patient)}
-                      >
-                        Request tests
-                      </Button>
+                      <div className="flex items-center justify-end gap-2">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="cursor-pointer"
+                          onClick={() => openEditPatient(patient)}
+                        >
+                          <Pencil className="mr-1 h-3.5 w-3.5" />
+                          Edit
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="cursor-pointer"
+                          onClick={() => openExistingRequest(patient)}
+                        >
+                          Request tests
+                        </Button>
+                      </div>
                     </TableCell>
                   </TableRow>
                 ))}

@@ -1131,6 +1131,45 @@ api.post("/patients", requireRole("admin", "frontdesk"), asyncRoute(async (req, 
   res.status(201).json(created);
 }));
 
+api.patch("/patients/:id", requireRole("admin", "frontdesk"), asyncRoute(async (req, res) => {
+  const body = z.object({
+    facilityId: z.uuid(),
+    firstName: z.string().trim().min(1),
+    lastName: z.string().trim().min(1),
+    dateOfBirth: z.string().trim().optional(),
+    gender: z.string().trim().optional(),
+    phone: z.string().trim().optional(),
+    email: z.string().trim().optional(),
+    address: z.string().trim().optional(),
+    nhisNumber: z.string().trim().optional(),
+    nhisStatus: z.string().trim().optional(),
+    isInsured: z.boolean(),
+  }).parse(req.body);
+
+  if (body.isInsured) {
+    if (!body.nhisNumber) return res.status(400).json({ error: "NHIS number is required for insured patients" });
+    if (!body.nhisStatus) return res.status(400).json({ error: "NHIS status is required for insured patients" });
+  }
+
+  const [updated] = await db.update(patients).set({
+    facilityId: body.facilityId,
+    firstName: body.firstName,
+    lastName: body.lastName,
+    dateOfBirth: body.dateOfBirth ? new Date(body.dateOfBirth) : null,
+    gender: body.gender || null,
+    phone: body.phone || null,
+    email: body.email || null,
+    address: body.address || null,
+    nhisNumber: body.isInsured ? body.nhisNumber || null : null,
+    nhisStatus: body.isInsured ? body.nhisStatus || null : null,
+    isInsured: body.isInsured,
+    updatedAt: new Date(),
+  }).where(eq(patients.id, String(req.params.id))).returning();
+
+  if (!updated) return res.status(404).json({ error: "Patient not found" });
+  res.json(updated);
+}));
+
 api.post("/patients/register-request", requireRole("admin", "frontdesk"), asyncRoute(async (req, res) => {
   const body = z.object({
     facilityId: z.uuid(),
