@@ -257,6 +257,7 @@ export const orderItems = pgTable("order_items", {
   unitPrice: numeric("unit_price", { precision: 12, scale: 2 }).notNull(),
   lineTotal: numeric("line_total", { precision: 12, scale: 2 }).notNull(),
   sampleStatus: sampleStatus("sample_status").notNull().default("not_collected"),
+  resultComment: text("result_comment"),
   collectedAt: timestamp("collected_at"),
   receivedAt: timestamp("received_at"),
 });

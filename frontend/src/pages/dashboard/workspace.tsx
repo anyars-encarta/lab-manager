@@ -45,6 +45,7 @@ import { openPaystackCheckout } from "@/lib/paystack-inline";
 import { DataTablePagination } from "@/components/refine-ui/data-table/data-table-pagination";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import {
   Select,
   SelectContent,
@@ -159,6 +160,7 @@ export function LaboratoryWorkspace({ section }: Props) {
     abnormalFlag?: "normal" | "high" | "low" | "critical";
     remarks: string;
   }>>({});
+  const [resultComments, setResultComments] = useState<Record<string, string>>({});
   const [resultSaving, setResultSaving] = useState(false);
   const [resultError, setResultError] = useState("");
   const resultRequestGeneration = useRef(0);
@@ -167,11 +169,15 @@ export function LaboratoryWorkspace({ section }: Props) {
     abnormalFlag?: "normal" | "high" | "low" | "critical";
     remarks: string;
   }>>({});
+  const resultCommentsRef = useRef<Record<string, string>>({});
   const requestGeneration = useRef(0);
   const [TitleIcon] = [titles[section][2]];
   useEffect(() => {
     resultDraftRef.current = resultDraft;
   }, [resultDraft]);
+  useEffect(() => {
+    resultCommentsRef.current = resultComments;
+  }, [resultComments]);
 
   const load = async () => {
     const generation = ++requestGeneration.current;
@@ -789,7 +795,9 @@ export function LaboratoryWorkspace({ section }: Props) {
     setResultError("");
     if (ownsResultsLoading) {
       setResultDraft({});
+      setResultComments({});
       resultDraftRef.current = {};
+      resultCommentsRef.current = {};
       setResultOrder(null);
     }
     try {
@@ -800,7 +808,12 @@ export function LaboratoryWorkspace({ section }: Props) {
       if (generation !== resultRequestGeneration.current) return;
       if (!response.ok) throw new Error(detailed?.error || "Unable to load laboratory order");
       const draft: typeof resultDraft = {};
+      const commentsDraft: Record<string, string> = {};
       for (const item of detailed.items || []) {
+        const persistedComment = item.resultComment || "";
+        commentsDraft[item.id] = preserveUnsaved
+          ? resultCommentsRef.current[item.id] ?? persistedComment
+          : persistedComment;
         for (const parameter of item.parameters || []) {
           const existing = (item.results || []).find(
             (result: any) => result.parameterId === parameter.id,
@@ -817,7 +830,9 @@ export function LaboratoryWorkspace({ section }: Props) {
         }
       }
       resultDraftRef.current = draft;
+      resultCommentsRef.current = commentsDraft;
       setResultDraft(draft);
+      setResultComments(commentsDraft);
       setResultOrder(detailed);
     } catch (error) {
       if (generation === resultRequestGeneration.current) {
@@ -855,7 +870,10 @@ export function LaboratoryWorkspace({ section }: Props) {
           method: "POST",
           credentials: "include",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ results }),
+          body: JSON.stringify({
+            results,
+            investigationComment: resultComments[item.id] || "",
+          }),
         },
       );
       const saved = await response.json().catch(() => null);
@@ -887,7 +905,10 @@ export function LaboratoryWorkspace({ section }: Props) {
           draft.remarks !== (persisted?.remarks || "");
       }),
     );
-    if (dirtyDraft) {
+    const dirtyComments = (resultOrder.items || []).some((item: any) =>
+      (resultCommentsRef.current[item.id] || "").trim() !== (item.resultComment || "").trim(),
+    );
+    if (dirtyDraft || dirtyComments) {
       const message = "Save or revert all changed results before completing the report.";
       setResultError(message);
       toast.error("Unsaved result changes", { description: message });
@@ -905,7 +926,9 @@ export function LaboratoryWorkspace({ section }: Props) {
       toast.success("Report completed");
       ++resultRequestGeneration.current;
       resultDraftRef.current = {};
+      resultCommentsRef.current = {};
       setResultDraft({});
+      setResultComments({});
       setResultOrder(null);
       await load();
     } catch (error) {
@@ -1491,7 +1514,9 @@ export function LaboratoryWorkspace({ section }: Props) {
           if (!open && !resultSaving) {
             ++resultRequestGeneration.current;
             resultDraftRef.current = {};
+            resultCommentsRef.current = {};
             setResultDraft({});
+            setResultComments({});
             setResultOrder(null);
             setResultError("");
           }
@@ -1596,6 +1621,22 @@ export function LaboratoryWorkspace({ section }: Props) {
                       </div>
                     );
                   })}
+                  <div className="space-y-2 rounded-md border p-3">
+                    <Label htmlFor={`investigation-comment-${item.id}`}>
+                      Investigation comment
+                    </Label>
+                    <Textarea
+                      id={`investigation-comment-${item.id}`}
+                      placeholder="Add comment for this investigation"
+                      value={resultComments[item.id] || ""}
+                      onChange={(event) =>
+                        setResultComments((current) => ({
+                          ...current,
+                          [item.id]: event.target.value,
+                        }))
+                      }
+                    />
+                  </div>
                   <Button
                     type="button"
                     variant="outline"
@@ -1621,7 +1662,9 @@ export function LaboratoryWorkspace({ section }: Props) {
               onClick={() => {
                 ++resultRequestGeneration.current;
                 resultDraftRef.current = {};
+                resultCommentsRef.current = {};
                 setResultDraft({});
+                setResultComments({});
                 setResultOrder(null);
                 setResultError("");
               }}

@@ -1,8 +1,47 @@
-CREATE TYPE "public"."claim_status" AS ENUM('draft', 'submitted', 'accepted', 'rejected', 'paid');--> statement-breakpoint
-CREATE TYPE "public"."order_status" AS ENUM('draft', 'awaiting_payment', 'paid', 'processing', 'completed', 'cancelled');--> statement-breakpoint
-CREATE TYPE "public"."payment_status" AS ENUM('pending', 'partial', 'paid', 'refunded');--> statement-breakpoint
-CREATE TYPE "public"."sample_status" AS ENUM('not_collected', 'collected', 'rejected', 'received');--> statement-breakpoint
-CREATE TYPE "public"."user_role" AS ENUM('admin', 'frontdesk', 'account', 'technician', 'doctor');--> statement-breakpoint
+DO $$
+BEGIN
+	IF NOT EXISTS (
+		SELECT 1
+		FROM pg_type type
+		JOIN pg_namespace namespace ON namespace.oid = type.typnamespace
+		WHERE namespace.nspname = 'public' AND type.typname = 'claim_status'
+	) THEN
+		CREATE TYPE "public"."claim_status" AS ENUM('draft', 'submitted', 'accepted', 'rejected', 'paid');
+	END IF;
+	IF NOT EXISTS (
+		SELECT 1
+		FROM pg_type type
+		JOIN pg_namespace namespace ON namespace.oid = type.typnamespace
+		WHERE namespace.nspname = 'public' AND type.typname = 'order_status'
+	) THEN
+		CREATE TYPE "public"."order_status" AS ENUM('draft', 'awaiting_payment', 'paid', 'processing', 'completed', 'cancelled');
+	END IF;
+	IF NOT EXISTS (
+		SELECT 1
+		FROM pg_type type
+		JOIN pg_namespace namespace ON namespace.oid = type.typnamespace
+		WHERE namespace.nspname = 'public' AND type.typname = 'payment_status'
+	) THEN
+		CREATE TYPE "public"."payment_status" AS ENUM('pending', 'partial', 'paid', 'refunded');
+	END IF;
+	IF NOT EXISTS (
+		SELECT 1
+		FROM pg_type type
+		JOIN pg_namespace namespace ON namespace.oid = type.typnamespace
+		WHERE namespace.nspname = 'public' AND type.typname = 'sample_status'
+	) THEN
+		CREATE TYPE "public"."sample_status" AS ENUM('not_collected', 'collected', 'rejected', 'received');
+	END IF;
+	IF NOT EXISTS (
+		SELECT 1
+		FROM pg_type type
+		JOIN pg_namespace namespace ON namespace.oid = type.typnamespace
+		WHERE namespace.nspname = 'public' AND type.typname = 'user_role'
+	) THEN
+		CREATE TYPE "public"."user_role" AS ENUM('admin', 'frontdesk', 'account', 'technician', 'doctor');
+	END IF;
+END
+$$;--> statement-breakpoint
 CREATE TABLE "account" (
 	"id" text PRIMARY KEY NOT NULL,
 	"accountId" text NOT NULL,

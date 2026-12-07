@@ -1618,6 +1618,7 @@ api.patch("/orders/:orderId/items/:itemId/status", requireRole("admin", "technic
 
 api.post("/orders/:orderId/items/:itemId/results", requireRole("admin", "technician"), asyncRoute(async (req, res) => {
   const body = z.object({
+    investigationComment: z.string().optional(),
     results: z.array(z.object({
       parameterId: z.uuid(),
       value: z.string().trim().min(1, "Result values cannot be blank"),
@@ -1657,6 +1658,9 @@ api.post("/orders/:orderId/items/:itemId/results", requireRole("admin", "technic
       where: and(eq(orderItems.id, itemId), eq(orderItems.orderId, orderId)),
     });
     if (!orderItem) throw Object.assign(new Error("Order item not found"), { statusCode: 404 });
+    await tx.update(orderItems).set({
+      resultComment: body.investigationComment?.trim() || null,
+    }).where(eq(orderItems.id, itemId));
     await tx.delete(resultEntries).where(eq(resultEntries.orderItemId, itemId));
     const order = await tx.query.labOrders.findFirst({ where: eq(labOrders.id, orderItem.orderId) });
     const patient = order
@@ -1832,8 +1836,10 @@ const buildLaboratoryReport = async (orderId: string) => {
   pdf.text(`Date: ${order.createdAt.toLocaleDateString()}`);
   pdf.moveDown();
 
+  const investigationComments: Array<{ name: string; comment: string }> = [];
   for (const item of items) {
     const investigation = await db.query.investigations.findFirst({ where: eq(investigations.id, item.investigationId) });
+    const investigationName = investigation?.name || "Investigation";
     pdf.fontSize(12).text(investigation?.name || "Investigation", { underline: true });
     const rows = await db.select().from(resultEntries).where(eq(resultEntries.orderItemId, item.id));
     for (const row of rows) {
@@ -1846,7 +1852,26 @@ const buildLaboratoryReport = async (orderId: string) => {
         pdf.fontSize(8).text(`Reference: ${parameter.referenceRange}`);
       }
     }
+    if (item.resultComment?.trim()) {
+      investigationComments.push({
+        name: investigationName,
+        comment: item.resultComment.trim(),
+      });
+    }
     pdf.moveDown();
+  }
+  if (investigationComments.length > 0) {
+    const bottomY = pdf.page.height - pdf.page.margins.bottom;
+    if (pdf.y + 90 > bottomY) {
+      pdf.addPage();
+    }
+    pdf.moveDown(0.5);
+    pdf.fontSize(12).text("Investigation comments", { underline: true });
+    pdf.moveDown(0.25);
+    for (const comment of investigationComments) {
+      pdf.fontSize(10).text(`${comment.name}: ${comment.comment}`);
+      pdf.moveDown(0.25);
+    }
   }
   const bottomY = pdf.page.height - pdf.page.margins.bottom;
   let signatureY = pdf.y;
