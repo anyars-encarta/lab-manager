@@ -384,7 +384,22 @@ const readLimitedImage = async (url: string, maxBytes = 5 * 1024 * 1024) => {
     result.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return Buffer.from(result);
+  const image = Buffer.from(result);
+  const isPng =
+    image.length >= 8 &&
+    image[0] === 0x89 &&
+    image[1] === 0x50 &&
+    image[2] === 0x4e &&
+    image[3] === 0x47 &&
+    image[4] === 0x0d &&
+    image[5] === 0x0a &&
+    image[6] === 0x1a &&
+    image[7] === 0x0a;
+  const isJpeg = image.length >= 3 && image[0] === 0xff && image[1] === 0xd8 && image[2] === 0xff;
+  if (!isPng && !isJpeg) {
+    throw new Error("Unsupported logo image format");
+  }
+  return image;
 };
 
 api.get("/me", (req, res) => res.json({ user: req.appUser }));
@@ -1842,94 +1857,265 @@ const buildLaboratoryReport = async (orderId: string) => {
   if (!order) throw Object.assign(new Error("Order not found"), { statusCode: 404 });
   if (order.status !== "completed") throw Object.assign(new Error("Report is available only after completion"), { statusCode: 409 });
   const patient = await db.query.patients.findFirst({ where: eq(patients.id, order.patientId) });
+  const facility = await db.query.facilities.findFirst({ where: eq(facilities.id, order.facilityId) });
   const profile = (await db.select().from(laboratoryProfiles).limit(1))[0];
   const items = await db.select().from(orderItems).where(eq(orderItems.orderId, order.id));
-  const pdf = new PDFDocument({ size: "A4", margin: 50 });
+  const pdf = new PDFDocument({ size: "A4", margin: 36 });
   const chunks: Buffer[] = [];
   pdf.on("data", (chunk: Buffer) => chunks.push(chunk));
   const completed = new Promise<Buffer>((resolve, reject) => {
     pdf.on("end", () => resolve(Buffer.concat(chunks)));
     pdf.on("error", reject);
   });
+  let logo: Buffer | null = null;
   if (profile?.logoUrl) {
     try {
-      const logo = await readLimitedImage(profile.logoUrl);
-      pdf.image(logo, (pdf.page.width - 64) / 2, pdf.y, {
-        fit: [64, 64],
-        align: "center",
-        valign: "center",
-      });
-      pdf.moveDown(3);
+      logo = await readLimitedImage(profile.logoUrl);
     } catch {
       // Report printing should continue when the remote logo is unavailable.
     }
   }
-  pdf.fontSize(18).text(profile?.name || "Laboratory", { align: "center" });
-  pdf.fontSize(10).text(profile?.address || "", { align: "center" });
-  if (profile?.phone) pdf.text(profile.phone, { align: "center" });
-  if (profile?.email) pdf.text(profile.email, { align: "center" });
-  if (profile?.slogan) pdf.fontSize(9).text(profile.slogan, { align: "center", oblique: true });
-  pdf.moveDown();
-  pdf.fontSize(16).text("Laboratory Test Report", { align: "center" });
-  pdf.moveDown();
-  pdf.fontSize(11).text(`Patient: ${patient?.firstName ?? ""} ${patient?.lastName ?? ""}`);
-  pdf.text(`Patient ID: ${patient?.patientNumber ?? ""}`);
-  pdf.text(`Order: ${order.orderNumber}`);
-  pdf.text(`Date: ${order.createdAt.toLocaleDateString()}`);
-  pdf.moveDown();
 
-  const investigationComments: Array<{ name: string; comment: string }> = [];
+  const formatDate = (date: Date) => {
+    const day = `${date.getDate()}`.padStart(2, "0");
+    const month = `${date.getMonth() + 1}`.padStart(2, "0");
+    return `${day}/${month}/${date.getFullYear()}`;
+  };
+  const pageLeft = pdf.page.margins.left;
+  const pageTop = pdf.page.margins.top;
+  const pageRight = pdf.page.width - pdf.page.margins.right;
+  const pageBottom = () => pdf.page.height - pdf.page.margins.bottom;
+  const pageWidth = pageRight - pageLeft;
+  const palette = {
+    border: "#1f5a9d",
+    accent: "#f6df83",
+    text: "#0f172a",
+    muted: "#334155",
+    flag: "#9f1239",
+  };
+
+  const drawSectionTitle = (title: string) => {
+    const y = pdf.y;
+    pdf.rect(pageLeft, y, pageWidth, 20).fillAndStroke(palette.accent, palette.border);
+    pdf.fillColor(palette.text).font("Helvetica-Bold").fontSize(10).text(title, pageLeft + 8, y + 6, {
+      width: pageWidth - 16,
+      align: "center",
+    });
+    pdf.y = y + 24;
+  };
+
+  const ensureSpace = (height: number) => {
+    if (pdf.y + height > pageBottom() - 70) {
+      pdf.addPage();
+      pdf.y = pageTop;
+    }
+  };
+
+  const patientName = `${patient?.firstName ?? ""} ${patient?.lastName ?? ""}`.trim();
+  const patientAge = patient?.dateOfBirth ? String(calendarAge(patient.dateOfBirth, order.createdAt)) : "";
+  const patientSex = patient?.gender || "";
+
+  const headerY = pdf.y;
+  const logoColumnWidth = 118;
+  const headerHeight = 84;
+  pdf.rect(pageLeft, headerY, pageWidth, headerHeight).lineWidth(1).strokeColor(palette.border).stroke();
+  pdf.moveTo(pageRight - logoColumnWidth, headerY).lineTo(pageRight - logoColumnWidth, headerY + headerHeight).strokeColor(palette.border).stroke();
+
+  pdf.fillColor(palette.text).font("Helvetica-Bold").fontSize(15).text((profile?.name || "Laboratory").toUpperCase(), pageLeft + 10, headerY + 10, {
+    width: pageWidth - logoColumnWidth - 20,
+  });
+  pdf.font("Helvetica").fontSize(9).fillColor(palette.muted);
+  if (profile?.address) {
+    pdf.text(profile.address, pageLeft + 10, headerY + 32, {
+      width: pageWidth - logoColumnWidth - 20,
+    });
+  }
+  if (profile?.phone) {
+    pdf.text(`Tel: ${profile.phone}`, pageLeft + 10, headerY + 45, {
+      width: pageWidth - logoColumnWidth - 20,
+    });
+  }
+  if (profile?.email) {
+    pdf.text(`Email: ${profile.email}`, pageLeft + 10, headerY + 58, {
+      width: pageWidth - logoColumnWidth - 20,
+    });
+  }
+  if (logo) {
+    try {
+      pdf.image(logo, pageRight - logoColumnWidth + 8, headerY + 8, {
+        fit: [logoColumnWidth - 16, headerHeight - 16],
+        align: "center",
+        valign: "center",
+      });
+    } catch {
+      // Report printing should continue when the logo image format is unsupported.
+    }
+  }
+
+  pdf.font("Helvetica-Bold").fontSize(9).fillColor(palette.text).text(
+    `DATE: ${formatDate(order.createdAt)}`,
+    pageRight - 160,
+    headerY + headerHeight + 4,
+    { width: 160, align: "right" },
+  );
+  pdf.y = headerY + headerHeight + 20;
+
+  ensureSpace(84);
+  drawSectionTitle("CLIENT INFORMATION");
+  const infoY = pdf.y;
+  const infoHeight = 44;
+  const splitX = pageLeft + pageWidth * 0.72;
+  const middleY = infoY + infoHeight / 2;
+  pdf.rect(pageLeft, infoY, pageWidth, infoHeight).strokeColor(palette.border).stroke();
+  pdf.moveTo(splitX, infoY).lineTo(splitX, infoY + infoHeight).strokeColor(palette.border).stroke();
+  pdf.moveTo(pageLeft, middleY).lineTo(pageRight, middleY).strokeColor(palette.border).stroke();
+
+  const writeInfoCell = (x: number, y: number, width: number, label: string, value: string) => {
+    const labelWidth = Math.min(60, width * 0.28);
+    pdf.font("Helvetica-Bold").fontSize(9).fillColor(palette.text).text(label, x + 6, y + 6, { width: labelWidth });
+    pdf.font("Helvetica").fontSize(9).fillColor(palette.text).text(value || "—", x + labelWidth + 8, y + 6, {
+      width: width - labelWidth - 14,
+    });
+  };
+  writeInfoCell(pageLeft, infoY, splitX - pageLeft, "NAME:", patientName);
+  writeInfoCell(splitX, infoY, pageRight - splitX, "AGE:", patientAge);
+  writeInfoCell(pageLeft, middleY, splitX - pageLeft, "FACILITY:", facility?.name || "—");
+  writeInfoCell(splitX, middleY, pageRight - splitX, "SEX:", patientSex || "—");
+  pdf.y = infoY + infoHeight + 10;
+
   for (const item of items) {
     const investigation = await db.query.investigations.findFirst({ where: eq(investigations.id, item.investigationId) });
-    const investigationName = investigation?.name || "Investigation";
-    pdf.fontSize(12).text(investigation?.name || "Investigation", { underline: true });
-    const rows = await db.select().from(resultEntries).where(eq(resultEntries.orderItemId, item.id));
-    for (const row of rows) {
-      const parameter = await db.query.parameters.findFirst({ where: eq(parameters.id, row.parameterId) });
-      pdf.fontSize(10).text(`${parameter?.name ?? "Parameter"}: ${row.value}${parameter?.unit ? ` ${parameter.unit}` : ""}${row.abnormalFlag ? ` (${row.abnormalFlag})` : ""}`);
-      if (row.referenceLow != null || row.referenceHigh != null) {
-        const interval = `${row.referenceLow != null ? row.referenceLow : "—"} to ${row.referenceHigh != null ? row.referenceHigh : "—"}${parameter?.unit ? ` ${parameter.unit}` : ""}`;
-        pdf.fontSize(8).text(`Reference interval: ${interval}`);
-      } else if (parameter?.referenceRange) {
-        pdf.fontSize(8).text(`Reference: ${parameter.referenceRange}`);
+    const resultRows = await db.select().from(resultEntries)
+      .where(eq(resultEntries.orderItemId, item.id))
+      .orderBy(asc(resultEntries.enteredAt), asc(resultEntries.id));
+    const parameterIds = [...new Set(resultRows.map((row) => row.parameterId))];
+    const parameterRows = parameterIds.length
+      ? await db.select().from(parameters).where(sql`${parameters.id} in ${parameterIds}`)
+      : [];
+    const parameterById = new Map(parameterRows.map((row) => [row.id, row]));
+    const title = `${(investigation?.name || "Investigation").toUpperCase()} TEST REPORT`;
+
+    ensureSpace(44);
+    drawSectionTitle(title);
+    const columnWidths = [
+      pageWidth * 0.42,
+      pageWidth * 0.2,
+      pageWidth * 0.13,
+      pageWidth * 0.13,
+      pageWidth * 0.12,
+    ];
+    const tableHeaders = ["PARAMETER / TEST TYPE", "RESULT", "LOWER LIMIT", "UPPER LIMIT", "FLAG"];
+    const drawTableHeader = () => {
+      const y = pdf.y;
+      const headerHeight = 22;
+      pdf.rect(pageLeft, y, pageWidth, headerHeight).fillAndStroke(palette.accent, palette.border);
+      let x = pageLeft;
+      for (let index = 0; index < columnWidths.length; index += 1) {
+        const width = columnWidths[index];
+        pdf.font("Helvetica-Bold").fontSize(8.5).fillColor(palette.text).text(tableHeaders[index], x + 4, y + 7, {
+          width: width - 8,
+          align: "center",
+        });
+        if (index < columnWidths.length - 1) {
+          pdf.moveTo(x + width, y).lineTo(x + width, y + headerHeight).strokeColor(palette.border).stroke();
+        }
+        x += width;
       }
+      pdf.y = y + headerHeight;
+    };
+    drawTableHeader();
+
+    const reportRows = resultRows.length
+      ? resultRows.map((row) => {
+          const parameter = parameterById.get(row.parameterId);
+          const valueWithUnit = `${row.value}${parameter?.unit ? ` ${parameter.unit}` : ""}`;
+          return {
+            parameter: parameter?.name ?? "Parameter",
+            value: valueWithUnit,
+            low: row.referenceLow != null ? String(row.referenceLow) : "—",
+            high: row.referenceHigh != null ? String(row.referenceHigh) : "—",
+            flag: row.abnormalFlag ? row.abnormalFlag.toUpperCase() : "",
+          };
+        })
+      : [{ parameter: "No result entries captured", value: "—", low: "—", high: "—", flag: "" }];
+
+    for (const row of reportRows) {
+      const rowValues = [row.parameter, row.value, row.low, row.high, row.flag];
+      const rowHeight = Math.max(
+        20,
+        ...rowValues.map((value, index) =>
+          Math.ceil(pdf.heightOfString(value, { width: columnWidths[index] - 8, align: "left" }) + 8),
+        ),
+      );
+      if (pdf.y + rowHeight > pageBottom() - 70) {
+        pdf.addPage();
+        pdf.y = pageTop;
+        drawTableHeader();
+      }
+
+      const rowY = pdf.y;
+      pdf.rect(pageLeft, rowY, pageWidth, rowHeight).strokeColor(palette.border).stroke();
+      let x = pageLeft;
+      for (let index = 0; index < columnWidths.length; index += 1) {
+        const width = columnWidths[index];
+        if (index < columnWidths.length - 1) {
+          pdf.moveTo(x + width, rowY).lineTo(x + width, rowY + rowHeight).strokeColor(palette.border).stroke();
+        }
+        pdf.font(index === 4 && row.flag ? "Helvetica-Bold" : "Helvetica").fontSize(9).fillColor(
+          index === 4 && row.flag ? palette.flag : palette.text,
+        ).text(rowValues[index], x + 4, rowY + 6, {
+          width: width - 8,
+          align: index === 0 ? "left" : "center",
+        });
+        x += width;
+      }
+      pdf.y = rowY + rowHeight;
     }
+
     if (item.resultComment?.trim()) {
-      investigationComments.push({
-        name: investigationName,
-        comment: item.resultComment.trim(),
+      const comment = item.resultComment.trim();
+      const commentHeight = Math.ceil(pdf.heightOfString(comment, { width: pageWidth - 82 }) + 12);
+      ensureSpace(commentHeight + 6);
+      const commentY = pdf.y + 2;
+      pdf.rect(pageLeft, commentY, pageWidth, commentHeight).strokeColor(palette.border).stroke();
+      pdf.font("Helvetica-Bold").fontSize(9).fillColor(palette.text).text("REMARK:", pageLeft + 6, commentY + 6, {
+        width: 72,
       });
-    }
-    pdf.moveDown();
-  }
-  if (investigationComments.length > 0) {
-    const bottomY = pdf.page.height - pdf.page.margins.bottom;
-    if (pdf.y + 90 > bottomY) {
-      pdf.addPage();
-    }
-    pdf.moveDown(0.5);
-    pdf.fontSize(12).text("Investigation comments", { underline: true });
-    pdf.moveDown(0.25);
-    for (const comment of investigationComments) {
-      pdf.fontSize(10).text(`${comment.name}: ${comment.comment}`);
-      pdf.moveDown(0.25);
+      pdf.font("Helvetica").fontSize(9).fillColor(palette.text).text(comment, pageLeft + 80, commentY + 6, {
+        width: pageWidth - 86,
+      });
+      pdf.y = commentY + commentHeight + 8;
+    } else {
+      pdf.y += 8;
     }
   }
-  const bottomY = pdf.page.height - pdf.page.margins.bottom;
-  let signatureY = pdf.y;
-  if (signatureY + 55 > bottomY) {
+
+  if (items.length === 0) {
+    ensureSpace(40);
+    drawSectionTitle("LABORATORY TEST REPORT");
+    pdf.font("Helvetica").fontSize(10).fillColor(palette.text).text("No investigations found for this order.", pageLeft, pdf.y + 8, {
+      width: pageWidth,
+      align: "center",
+    });
+    pdf.y += 28;
+  }
+
+  const footerHeight = 52;
+  if (pdf.y + footerHeight > pageBottom()) {
     pdf.addPage();
-    signatureY = pdf.y;
-  } else {
-    signatureY += 20;
+    pdf.y = pageTop;
   }
-  pdf.moveTo(pdf.page.margins.left, signatureY);
-  pdf.lineTo(pdf.page.margins.left + 180, signatureY);
-  pdf.stroke();
-  pdf.y = signatureY + 8;
-  pdf.fontSize(10).text("Authorized Laboratory Scientist", {
-    width: 180,
-    align: "left",
+  const footerY = Math.max(pdf.y + 12, pageBottom() - footerHeight + 8);
+  const signatureWidth = 220;
+  pdf.moveTo(pageLeft, footerY).lineTo(pageLeft + signatureWidth, footerY).strokeColor(palette.border).stroke();
+  pdf.moveTo(pageRight - signatureWidth, footerY).lineTo(pageRight, footerY).strokeColor(palette.border).stroke();
+  pdf.font("Helvetica-Bold").fontSize(10).fillColor(palette.text).text("TEST BY", pageLeft, footerY + 8, {
+    width: signatureWidth,
+    align: "center",
+  });
+  pdf.font("Helvetica-Bold").fontSize(10).fillColor(palette.text).text("REPORT BY / SIGN", pageRight - signatureWidth, footerY + 8, {
+    width: signatureWidth,
+    align: "center",
   });
   pdf.end();
   return { order, buffer: await completed };
