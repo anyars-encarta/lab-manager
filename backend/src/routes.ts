@@ -1726,7 +1726,9 @@ api.post("/orders/:orderId/items/:itemId/results", requireRole("admin", "technic
         enteredBy: req.appUser!.id,
       };
     }));
-    await tx.update(labOrders).set({ status: "processing" }).where(eq(labOrders.id, orderId));
+    await tx.update(labOrders).set({
+      status: lockedOrder.status === "completed" ? "completed" : "processing",
+    }).where(eq(labOrders.id, orderId));
     });
   } catch (error) {
     if (error && typeof error === "object" && "statusCode" in error) {

@@ -2224,8 +2224,26 @@ function RecordTable({
                           Capture results
                         </Button>
                       )}
-                      {row.status === "completed" && canViewReports && (
+                      {row.status === "completed" && (
                         <>
+                          {canCaptureResults && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="cursor-pointer"
+                              onClick={() => onCaptureResults?.(row)}
+                              disabled={getActionLoading?.(row.id) === "results"}
+                            >
+                              {getActionLoading?.(row.id) === "results" ? (
+                                <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <FileText className="mr-1 h-3.5 w-3.5" />
+                              )}
+                              Edit results
+                            </Button>
+                          )}
+                          {canViewReports && (
+                            <>
                           <Button
                             size="sm"
                             variant="outline"
@@ -2266,6 +2284,8 @@ function RecordTable({
                               <><Mail className="mr-1 h-3.5 w-3.5" />Send</>
                             )}
                           </Button>
+                            </>
+                          )}
                         </>
                       )}
                       {row.status !== "completed" && !canCaptureResults && <Badge>Paid</Badge>}
