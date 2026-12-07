@@ -113,7 +113,7 @@ publicApi.post("/public/hosting-renewal/checkout", asyncRoute(async (req, res) =
       },
     });
   }
-  const [checkout] = await db.insert(hostingRenewalCheckout)
+  const [createdCheckout] = await db.insert(hostingRenewalCheckout)
     .values({
       reference: body.reference,
       quantityInMonths: body.quantityInMonths,
@@ -123,11 +123,30 @@ publicApi.post("/public/hosting-renewal/checkout", asyncRoute(async (req, res) =
       purpose: "hosting_renewal",
       status: "pending",
     })
-    .onConflictDoUpdate({
+    .onConflictDoNothing({
       target: hostingRenewalCheckout.reference,
-      set: {},
     })
     .returning();
+  const checkout = createdCheckout || (await db.select({
+    reference: hostingRenewalCheckout.reference,
+    quantityInMonths: hostingRenewalCheckout.quantityInMonths,
+    monthlyDollarRate: hostingRenewalCheckout.monthlyDollarRate,
+    amountMinor: hostingRenewalCheckout.amountMinor,
+    currency: hostingRenewalCheckout.currency,
+  }).from(hostingRenewalCheckout)
+    .where(eq(hostingRenewalCheckout.reference, body.reference))
+    .limit(1))[0];
+  if (!checkout) {
+    return res.status(409).json({ success: false, error: "Unable to create renewal checkout" });
+  }
+  const checkoutMonthlyRate = Number(checkout.monthlyDollarRate);
+  if (
+    checkout.quantityInMonths !== body.quantityInMonths ||
+    Math.abs(checkoutMonthlyRate - monthlyRenewalFee) > 0.001 ||
+    checkout.amountMinor !== amountMinor
+  ) {
+    return res.status(409).json({ success: false, error: "Checkout terms conflict with an existing reference" });
+  }
 
   res.status(201).json({
     success: true,
@@ -135,8 +154,8 @@ publicApi.post("/public/hosting-renewal/checkout", asyncRoute(async (req, res) =
       reference: checkout.reference,
       quantityInMonths: checkout.quantityInMonths,
       amountMinor: checkout.amountMinor,
-      amountGhs,
-      currency: "GHS",
+      amountGhs: checkout.amountMinor / 100,
+      currency: checkout.currency,
     },
   });
 }));
@@ -149,8 +168,8 @@ publicApi.post("/public/hosting-renewal/confirm", asyncRoute(async (req, res) =>
       reference: z.unknown().optional(),
       transactionId: z.unknown().optional(),
       status: z.unknown().optional(),
-      amount: z.coerce.number().positive(),
-      currency: z.string(),
+      amount: z.coerce.number().nonnegative().optional(),
+      currency: z.string().optional(),
     }),
   }).parse(req.body);
 
