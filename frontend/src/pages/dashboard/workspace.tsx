@@ -704,6 +704,7 @@ export function LaboratoryWorkspace({ section }: Props) {
       storedReference.chargedAmountMinor <= outstandingMinor
     ) {
       setPaystackReference(storedReference);
+      setPaymentMethod("mobile_money");
       setPaymentAmount((storedReference.chargedAmountMinor / 100).toFixed(2));
     } else {
       setPaystackReference(null);
@@ -765,8 +766,23 @@ export function LaboratoryWorkspace({ section }: Props) {
       const payment = await response.json().catch(() => null);
       if (!response.ok)
         throw new Error(payment?.error || "Unable to receive payment");
-      window.localStorage.removeItem("lab-manager:paystack-charge");
-      setPaystackReference(null);
+      const appliedReference = reference || paymentReference || "";
+      const settledStoredCharge = Boolean(
+        paystackReference &&
+        paymentMethod === "mobile_money" &&
+        paystackReference.orderId === paymentOrder.id &&
+        paystackReference.method === paymentMethod &&
+        paystackReference.reference === appliedReference &&
+        paystackReference.chargedAmountMinor === amountMinor,
+      );
+      if (settledStoredCharge) {
+        try {
+          window.localStorage.removeItem("lab-manager:paystack-charge");
+        } catch {
+          // Keep the successful payment flow even if storage cleanup fails.
+        }
+        setPaystackReference(null);
+      }
       toast.success("Payment received", {
         description: `Receipt ${payment.receiptNumber} was created.`,
       });
@@ -874,7 +890,11 @@ export function LaboratoryWorkspace({ section }: Props) {
             method: paymentMethod,
             chargedAmountMinor: amountMinor,
           };
-          window.localStorage.setItem("lab-manager:paystack-charge", JSON.stringify(retainedCharge));
+          try {
+            window.localStorage.setItem("lab-manager:paystack-charge", JSON.stringify(retainedCharge));
+          } catch {
+            // Keep in-memory charge recovery when persistent storage is unavailable.
+          }
           setPaystackReference(retainedCharge);
           void recordPayment(retainedReference);
         },
