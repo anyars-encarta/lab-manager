@@ -96,6 +96,8 @@ type Patient = {
   createdAt: string;
 };
 
+const DEFAULT_PATIENT_EMAIL = "patient@email.com";
+
 function getInvestigationCharge(test: Investigation) {
   return test.covered
     ? Number(test.topUp || 0)
@@ -413,6 +415,10 @@ export function PatientsPage() {
       setEditingError("First name and last name are required.");
       return;
     }
+    if (!email) {
+      setEditingError("Email address is required.");
+      return;
+    }
     if (editingIsInsured && (!nhisNumber || !editingNhisStatus)) {
       setEditingError("NHIS number and NHIS status are required for insured patients.");
       return;
@@ -432,7 +438,7 @@ export function PatientsPage() {
           dateOfBirth: dateOfBirth || undefined,
           gender: editingGender || undefined,
           phone: phone || undefined,
-          email: email || undefined,
+          email,
           address: address || undefined,
           isInsured: editingIsInsured,
           nhisNumber: editingIsInsured ? nhisNumber : undefined,
@@ -656,6 +662,11 @@ export function PatientsPage() {
     }
     const form = new FormData(event.currentTarget);
     const values = Object.fromEntries(form.entries());
+    const newPatientEmail = String(values.email || "").trim();
+    if (!newPatientEmail) {
+      setError("Email address is required.");
+      return;
+    }
     if (isInsured && (!String(values.nhisNumber || "").trim() || !String(values.nhisStatus || "").trim() || !String(values.claimCheckCode || "").trim())) {
       setError("NHIS number, NHIS status, and Claims Check Code (CCC) are required for insured patients.");
       return;
@@ -673,7 +684,7 @@ export function PatientsPage() {
           dateOfBirth: values.dateOfBirth || undefined,
           gender: values.gender || undefined,
           phone: values.phone || undefined,
-          email: values.email || undefined,
+          email: newPatientEmail,
           address: values.address || undefined,
           nhisNumber: values.nhisNumber || undefined,
           nhisStatus: values.nhisStatus || undefined,
@@ -880,7 +891,13 @@ export function PatientsPage() {
                       </div>
                       <div className="grid grid-cols-2 gap-3">
                         <Field name="phone" label="Phone" />
-                        <Field name="email" label="Email" type="email" />
+                        <Field
+                          name="email"
+                          label="Email"
+                          type="email"
+                          required
+                          defaultValue={DEFAULT_PATIENT_EMAIL}
+                        />
                       </div>
                       <Field name="address" label="Address" />
                       <Field name="notes" label="Clinical notes" />
@@ -1284,7 +1301,13 @@ export function PatientsPage() {
                 </Select>
               </div>
               <Field name="phone" label="Phone" defaultValue={editingPatient?.phone || ""} />
-              <Field name="email" label="Email" type="email" defaultValue={editingPatient?.email || ""} />
+              <Field
+                name="email"
+                label="Email"
+                type="email"
+                required
+                defaultValue={editingPatient?.email || DEFAULT_PATIENT_EMAIL}
+              />
               <div className="space-y-2 sm:col-span-2">
                 <Label htmlFor="address">Address</Label>
                 <Input id="address" name="address" defaultValue={editingPatient?.address || ""} />
