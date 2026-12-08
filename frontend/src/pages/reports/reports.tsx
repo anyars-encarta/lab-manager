@@ -139,49 +139,49 @@ export function ReportsPage() {
         </p>
       </section>
 
-      <Card>
+      <Card className="overflow-hidden">
         <CardHeader className="border-b">
           <CardTitle className="text-base">Report filters</CardTitle>
           <CardDescription>Select a report and narrow it to the required period or status.</CardDescription>
         </CardHeader>
         <CardContent className="grid gap-4 pt-5 md:grid-cols-2 xl:grid-cols-4">
-          <div className="space-y-2">
+          <div className="min-w-0 space-y-2">
             <Label>Report</Label>
             <Select value={reportType} onValueChange={setReportType}>
-              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectTrigger className="w-full min-w-0"><SelectValue /></SelectTrigger>
               <SelectContent>
                 {reportTypes.map((type) => <SelectItem key={type.value} value={type.value}>{type.label}</SelectItem>)}
               </SelectContent>
             </Select>
           </div>
-          <div className="space-y-2">
+          <div className="min-w-0 space-y-2">
             <Label>Facility</Label>
             <Select value={facilityId || "all"} onValueChange={(value) => setFacilityId(value === "all" ? "" : value)}>
-              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectTrigger className="w-full min-w-0"><SelectValue /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">All facilities</SelectItem>
                 {facilities.map((facility) => <SelectItem key={facility.id} value={facility.id}>{facility.name}</SelectItem>)}
               </SelectContent>
             </Select>
           </div>
-          <div className="space-y-2"><Label>From</Label><Input type="date" value={from} onChange={(event) => setFrom(event.target.value)} /></div>
-          <div className="space-y-2"><Label>To</Label><Input type="date" value={to} onChange={(event) => setTo(event.target.value)} /></div>
+          <div className="min-w-0 space-y-2"><Label>From</Label><Input className="min-w-0" type="date" value={from} onChange={(event) => setFrom(event.target.value)} /></div>
+          <div className="min-w-0 space-y-2"><Label>To</Label><Input className="min-w-0" type="date" value={to} onChange={(event) => setTo(event.target.value)} /></div>
           {(reportType === "orders") && (
             <>
-              <div className="space-y-2">
+              <div className="min-w-0 space-y-2">
                 <Label>Order status</Label>
                 <Select value={status || "all"} onValueChange={(value) => setStatus(value === "all" ? "" : value)}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectTrigger className="w-full min-w-0"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     {["all", "draft", "awaiting_payment", "paid", "processing", "completed", "cancelled"].map((value) =>
                       <SelectItem key={value} value={value}>{value === "all" ? "All statuses" : value.replace("_", " ")}</SelectItem>)}
                   </SelectContent>
                 </Select>
               </div>
-              <div className="space-y-2">
+              <div className="min-w-0 space-y-2">
                 <Label>Payment status</Label>
                 <Select value={paymentStatus || "all"} onValueChange={(value) => setPaymentStatus(value === "all" ? "" : value)}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectTrigger className="w-full min-w-0"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     {["all", "pending", "partial", "paid", "refunded"].map((value) =>
                       <SelectItem key={value} value={value}>{value === "all" ? "All payments" : value}</SelectItem>)}
@@ -191,19 +191,19 @@ export function ReportsPage() {
             </>
           )}
           {["orders", "payments", "patients"].includes(reportType) && (
-            <div className="space-y-2">
+            <div className="min-w-0 space-y-2">
               <Label>Search</Label>
               <div className="relative">
                 <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
-                <Input className="pl-9" placeholder="Name, number or reference" value={search} onChange={(event) => setSearch(event.target.value)} />
+                <Input className="min-w-0 pl-9" placeholder="Name, number or reference" value={search} onChange={(event) => setSearch(event.target.value)} />
               </div>
             </div>
           )}
-          <div className="flex items-end gap-2 md:col-span-2 xl:col-span-4">
-            <Button className="cursor-pointer" onClick={() => void generate()} disabled={loading}>{loading ? "Generating..." : "Generate report"}</Button>
-            <Button variant="outline" className="cursor-pointer" onClick={() => void exportReport("pdf", false)}><Printer className="mr-2 h-4 w-4" />Print PDF</Button>
-            <Button variant="outline" className="cursor-pointer" onClick={() => void exportReport("pdf", true)}><Download className="mr-2 h-4 w-4" />Download PDF</Button>
-            <Button variant="outline" className="cursor-pointer" onClick={() => void exportReport("excel")}><Download className="mr-2 h-4 w-4" />Download Excel</Button>
+          <div className="grid min-w-0 gap-2 md:col-span-2 sm:grid-cols-2 xl:col-span-4 xl:grid-cols-4">
+            <Button className="w-full cursor-pointer" onClick={() => void generate()} disabled={loading}>{loading ? "Generating..." : "Generate report"}</Button>
+            <Button variant="outline" className="w-full cursor-pointer" onClick={() => void exportReport("pdf", false)}><Printer className="mr-2 h-4 w-4" />Print PDF</Button>
+            <Button variant="outline" className="w-full cursor-pointer" onClick={() => void exportReport("pdf", true)}><Download className="mr-2 h-4 w-4" />Download PDF</Button>
+            <Button variant="outline" className="w-full cursor-pointer" onClick={() => void exportReport("excel")}><Download className="mr-2 h-4 w-4" />Download Excel</Button>
           </div>
         </CardContent>
       </Card>

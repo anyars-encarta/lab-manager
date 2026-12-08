@@ -113,7 +113,7 @@ publicApi.post("/public/hosting-renewal/checkout", asyncRoute(async (req, res) =
       },
     });
   }
-  const [checkout] = await db.insert(hostingRenewalCheckout)
+  const [createdCheckout] = await db.insert(hostingRenewalCheckout)
     .values({
       reference: body.reference,
       quantityInMonths: body.quantityInMonths,
@@ -123,11 +123,30 @@ publicApi.post("/public/hosting-renewal/checkout", asyncRoute(async (req, res) =
       purpose: "hosting_renewal",
       status: "pending",
     })
-    .onConflictDoUpdate({
+    .onConflictDoNothing({
       target: hostingRenewalCheckout.reference,
-      set: {},
     })
     .returning();
+  const checkout = createdCheckout || (await db.select({
+    reference: hostingRenewalCheckout.reference,
+    quantityInMonths: hostingRenewalCheckout.quantityInMonths,
+    monthlyDollarRate: hostingRenewalCheckout.monthlyDollarRate,
+    amountMinor: hostingRenewalCheckout.amountMinor,
+    currency: hostingRenewalCheckout.currency,
+  }).from(hostingRenewalCheckout)
+    .where(eq(hostingRenewalCheckout.reference, body.reference))
+    .limit(1))[0];
+  if (!checkout) {
+    return res.status(409).json({ success: false, error: "Unable to create renewal checkout" });
+  }
+  const checkoutMonthlyRate = Number(checkout.monthlyDollarRate);
+  if (
+    checkout.quantityInMonths !== body.quantityInMonths ||
+    Math.abs(checkoutMonthlyRate - monthlyRenewalFee) > 0.001 ||
+    checkout.amountMinor !== amountMinor
+  ) {
+    return res.status(409).json({ success: false, error: "Checkout terms conflict with an existing reference" });
+  }
 
   res.status(201).json({
     success: true,
@@ -135,8 +154,8 @@ publicApi.post("/public/hosting-renewal/checkout", asyncRoute(async (req, res) =
       reference: checkout.reference,
       quantityInMonths: checkout.quantityInMonths,
       amountMinor: checkout.amountMinor,
-      amountGhs,
-      currency: "GHS",
+      amountGhs: checkout.amountMinor / 100,
+      currency: checkout.currency,
     },
   });
 }));
@@ -149,8 +168,8 @@ publicApi.post("/public/hosting-renewal/confirm", asyncRoute(async (req, res) =>
       reference: z.unknown().optional(),
       transactionId: z.unknown().optional(),
       status: z.unknown().optional(),
-      amount: z.coerce.number().positive(),
-      currency: z.string(),
+      amount: z.coerce.number().nonnegative().optional(),
+      currency: z.string().optional(),
     }),
   }).parse(req.body);
 
@@ -278,6 +297,7 @@ publicApi.post("/public/hosting-renewal/confirm", asyncRoute(async (req, res) =>
 }));
 
 const numberValue = (value: unknown) => Number(value ?? 0);
+const toMinorUnits = (value: unknown) => Math.round(numberValue(value) * 100);
 const coveredInvestigationCost = (item: typeof investigations.$inferSelect) =>
   numberValue(item.coveredTariff);
 const xmlEscape = (value: unknown) => String(value ?? "")
@@ -384,7 +404,22 @@ const readLimitedImage = async (url: string, maxBytes = 5 * 1024 * 1024) => {
     result.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return Buffer.from(result);
+  const image = Buffer.from(result);
+  const isPng =
+    image.length >= 8 &&
+    image[0] === 0x89 &&
+    image[1] === 0x50 &&
+    image[2] === 0x4e &&
+    image[3] === 0x47 &&
+    image[4] === 0x0d &&
+    image[5] === 0x0a &&
+    image[6] === 0x1a &&
+    image[7] === 0x0a;
+  const isJpeg = image.length >= 3 && image[0] === 0xff && image[1] === 0xd8 && image[2] === 0xff;
+  if (!isPng && !isJpeg) {
+    throw new Error("Unsupported logo image format");
+  }
+  return image;
 };
 
 api.get("/me", (req, res) => res.json({ user: req.appUser }));
@@ -459,12 +494,69 @@ api.patch("/users/me/profile", asyncRoute(async (req, res) => {
     name: z.string().min(2).optional(),
     email: z.email().optional(),
     image: z.string().nullable().optional(),
+    currentPassword: z.string().optional(),
+    newPassword: z.string().optional(),
   }).parse(req.body);
+  const currentPassword = body.currentPassword ?? "";
+  const newPassword = body.newPassword ?? "";
+  const wantsPasswordChange = currentPassword.length > 0 || newPassword.length > 0;
+  if (wantsPasswordChange && (!currentPassword || !newPassword)) {
+    return res.status(400).json({ error: "Current password and new password are required to change password" });
+  }
+  if (newPassword && newPassword.length < 8) {
+    return res.status(400).json({ error: "New password must be at least 8 characters" });
+  }
   const id = req.appUser!.id;
-  const [updated] = await db.update(users).set({
-    ...body,
-    updatedAt: new Date(),
-  }).where(eq(users.id, id)).returning();
+  if (body.email) {
+    const conflictingEmail = await db.query.users.findFirst({
+      where: and(
+        sql`lower(${users.email}) = lower(${body.email})`,
+        sql`${users.id} <> ${id}`,
+      ),
+    });
+    if (conflictingEmail) {
+      return res.status(409).json({ error: "A user with this email already exists" });
+    }
+  }
+  if (wantsPasswordChange) {
+    try {
+      await auth.api.changePassword({
+        headers: new Headers(req.headers as Record<string, string>),
+        body: {
+          currentPassword,
+          newPassword,
+          revokeOtherSessions: false,
+        },
+      });
+    } catch (error) {
+      return res.status(400).json({
+        error: error instanceof Error ? error.message : "Unable to change password",
+      });
+    }
+  }
+  let updated;
+  try {
+    [updated] = await db.update(users).set({
+      name: body.name,
+      email: body.email,
+      image: body.image,
+      updatedAt: new Date(),
+    }).where(eq(users.id, id)).returning();
+  } catch (error) {
+    if (error && typeof error === "object" && "code" in error &&
+        (error as { code?: string }).code === "23505") {
+      return res.status(409).json({
+        error: wantsPasswordChange
+          ? "Password was changed, but profile email is already in use"
+          : "A user with this email already exists",
+      });
+    }
+    return res.status(500).json({
+      error: wantsPasswordChange
+        ? "Password was changed, but profile update failed"
+        : "Unable to update profile",
+    });
+  }
   if (!updated) return res.status(404).json({ error: "User not found" });
   res.json({ user: updated });
 }));
@@ -1131,6 +1223,45 @@ api.post("/patients", requireRole("admin", "frontdesk"), asyncRoute(async (req, 
   res.status(201).json(created);
 }));
 
+api.patch("/patients/:id", requireRole("admin", "frontdesk"), asyncRoute(async (req, res) => {
+  const body = z.object({
+    facilityId: z.uuid(),
+    firstName: z.string().trim().min(1),
+    lastName: z.string().trim().min(1),
+    dateOfBirth: z.string().trim().optional(),
+    gender: z.string().trim().optional(),
+    phone: z.string().trim().optional(),
+    email: z.string().trim().optional(),
+    address: z.string().trim().optional(),
+    nhisNumber: z.string().trim().optional(),
+    nhisStatus: z.string().trim().optional(),
+    isInsured: z.boolean(),
+  }).parse(req.body);
+
+  if (body.isInsured) {
+    if (!body.nhisNumber) return res.status(400).json({ error: "NHIS number is required for insured patients" });
+    if (!body.nhisStatus) return res.status(400).json({ error: "NHIS status is required for insured patients" });
+  }
+
+  const [updated] = await db.update(patients).set({
+    facilityId: body.facilityId,
+    firstName: body.firstName,
+    lastName: body.lastName,
+    dateOfBirth: body.dateOfBirth ? new Date(body.dateOfBirth) : null,
+    gender: body.gender || null,
+    phone: body.phone || null,
+    email: body.email || null,
+    address: body.address || null,
+    nhisNumber: body.isInsured ? body.nhisNumber || null : null,
+    nhisStatus: body.isInsured ? body.nhisStatus || null : null,
+    isInsured: body.isInsured,
+    updatedAt: new Date(),
+  }).where(eq(patients.id, String(req.params.id))).returning();
+
+  if (!updated) return res.status(404).json({ error: "Patient not found" });
+  res.json(updated);
+}));
+
 api.post("/patients/register-request", requireRole("admin", "frontdesk"), asyncRoute(async (req, res) => {
   const body = z.object({
     facilityId: z.uuid(),
@@ -1415,14 +1546,24 @@ api.get("/payments/paystack/config", requireRole("admin", "account"), asyncRoute
 
 api.post("/orders/:id/payments", requireRole("admin", "account"), asyncRoute(async (req, res) => {
   const body = z.object({
-    amount: z.coerce.number().positive(),
+    amount: z.coerce.number().min(0),
+    discountAmount: z.coerce.number().min(0).optional().default(0),
     method: z.enum(["cash", "card", "mobile_money", "bank", "insurance"]),
     reference: z.string().optional(),
   }).parse(req.body);
   const order = await db.query.labOrders.findFirst({ where: eq(labOrders.id, String(req.params.id)) });
   if (!order) return res.status(404).json({ error: "Order not found" });
+  const requestedPaymentMinor = toMinorUnits(body.amount);
+  const requestedDiscountMinor = toMinorUnits(body.discountAmount);
+  if (requestedPaymentMinor < 0 || requestedDiscountMinor < 0) {
+    return res.status(400).json({ error: "Enter valid monetary values" });
+  }
+  if (requestedPaymentMinor <= 0 && requestedDiscountMinor <= 0) {
+    return res.status(400).json({ error: "Enter a payment amount or discount amount" });
+  }
 
   if (body.method === "mobile_money") {
+    if (requestedPaymentMinor <= 0) return res.status(400).json({ error: "Paystack payment amount must be greater than zero" });
     if (!body.reference) return res.status(400).json({ error: "Paystack payment reference is required" });
     if (!PAYSTACK_BUSINESS_SECRET_KEY) return res.status(500).json({ error: "Paystack is not configured" });
     const verifyResponse = await fetchWithTimeout(
@@ -1439,7 +1580,8 @@ api.post("/orders/:id/payments", requireRole("admin", "account"), asyncRoute(asy
         metadata?: { orderId?: string } | null;
       };
     } | null;
-    const verifiedAmount = numberValue(verifyBody?.data?.amount) / 100;
+    const verifiedAmountMinor = Number(verifyBody?.data?.amount || 0);
+    const requestedAmountMinor = requestedPaymentMinor;
     if (!verifyResponse.ok || !verifyBody?.status || verifyBody.data?.status !== "success") {
       return res.status(400).json({ error: "Paystack payment could not be verified" });
     }
@@ -1452,7 +1594,7 @@ api.post("/orders/:id/payments", requireRole("admin", "account"), asyncRoute(asy
         verifyBody.data.currency.toUpperCase() !== expectedCurrency) {
       return res.status(400).json({ error: "Verified Paystack currency does not match the order currency" });
     }
-    if (Math.abs(verifiedAmount - body.amount) > 0.001) {
+    if (verifiedAmountMinor !== requestedAmountMinor) {
       return res.status(400).json({ error: "Verified Paystack amount does not match the payment" });
     }
   }
@@ -1464,24 +1606,34 @@ api.post("/orders/:id/payments", requireRole("admin", "account"), asyncRoute(asy
         .for("update");
       if (!lockedOrder) throw Object.assign(new Error("Order not found"), { statusCode: 404 });
 
-      const paid = numberValue(lockedOrder.paidAmount);
-      const total = numberValue(lockedOrder.totalAmount);
-      if (paid + body.amount > total) {
-        throw Object.assign(new Error("Payment exceeds outstanding balance"), { statusCode: 400 });
+      const paidMinor = toMinorUnits(lockedOrder.paidAmount);
+      const totalMinor = toMinorUnits(lockedOrder.totalAmount);
+      const paymentMinor = requestedPaymentMinor;
+      const discountMinor = requestedDiscountMinor;
+      if (paymentMinor <= 0 && discountMinor <= 0) {
+        throw Object.assign(new Error("Enter a payment amount or discount amount"), { statusCode: 400 });
       }
-      const newPaid = paid + body.amount;
+      if (paidMinor + paymentMinor + discountMinor > totalMinor) {
+        throw Object.assign(new Error("Payment and discount exceed outstanding balance"), { statusCode: 400 });
+      }
+      const newPaidMinor = paidMinor + paymentMinor;
+      const newTotalMinor = totalMinor - discountMinor;
+      const receivedAt = new Date();
       const [payment] = await tx.insert(payments).values({
         receiptNumber: prefixNumber("RCP"),
         orderId: lockedOrder.id,
-        amount: body.amount.toFixed(2),
+        amount: (paymentMinor / 100).toFixed(2),
+        discountAmount: (discountMinor / 100).toFixed(2),
         method: body.method,
         reference: body.reference,
         receivedBy: req.appUser!.id,
+        receivedAt,
       }).returning();
       await tx.update(labOrders).set({
-        paidAmount: newPaid.toFixed(2),
-        paymentStatus: newPaid >= total ? "paid" : "partial",
-        status: newPaid >= total ? "processing" : "awaiting_payment",
+        totalAmount: (newTotalMinor / 100).toFixed(2),
+        paidAmount: (newPaidMinor / 100).toFixed(2),
+        paymentStatus: newPaidMinor >= newTotalMinor ? "paid" : "partial",
+        status: newPaidMinor >= newTotalMinor ? "processing" : "awaiting_payment",
       }).where(eq(labOrders.id, lockedOrder.id));
       return payment;
     });
@@ -1504,13 +1656,37 @@ api.post("/orders/:id/payments", requireRole("admin", "account"), asyncRoute(asy
 }));
 
 api.get("/payments/:id/receipt", asyncRoute(async (req, res) => {
-  const payment = await db.query.payments.findFirst({ where: eq(payments.id, String(req.params.id)) });
-  if (!payment) return res.status(404).json({ error: "Payment not found" });
-  const order = await db.query.labOrders.findFirst({ where: eq(labOrders.id, payment.orderId) });
-  if (!order) return res.status(404).json({ error: "Order not found" });
-  const patient = await db.query.patients.findFirst({ where: eq(patients.id, order.patientId) });
-  const profile = (await db.select().from(laboratoryProfiles).limit(1))[0];
-  const receiver = await db.query.users.findFirst({ where: eq(users.id, payment.receivedBy) });
+  let receiptData: {
+    payment: typeof payments.$inferSelect;
+    order: typeof labOrders.$inferSelect;
+    patient: typeof patients.$inferSelect | undefined;
+    profile: typeof laboratoryProfiles.$inferSelect | undefined;
+    receiver: typeof users.$inferSelect | undefined;
+    orderPayments: Array<typeof payments.$inferSelect>;
+  };
+  try {
+    receiptData = await db.transaction(async (tx) => {
+      await tx.execute(sql`set transaction isolation level repeatable read`);
+      const payment = await tx.query.payments.findFirst({ where: eq(payments.id, String(req.params.id)) });
+      if (!payment) throw Object.assign(new Error("Payment not found"), { statusCode: 404 });
+      const order = await tx.query.labOrders.findFirst({ where: eq(labOrders.id, payment.orderId) });
+      if (!order) throw Object.assign(new Error("Order not found"), { statusCode: 404 });
+      const patient = await tx.query.patients.findFirst({ where: eq(patients.id, order.patientId) });
+      const profile = (await tx.select().from(laboratoryProfiles).limit(1))[0];
+      const receiver = await tx.query.users.findFirst({ where: eq(users.id, payment.receivedBy) });
+      const orderPayments = await tx.select().from(payments)
+        .where(eq(payments.orderId, order.id))
+        .orderBy(asc(payments.receivedAt), asc(payments.id));
+      return { payment, order, patient, profile, receiver, orderPayments };
+    });
+  } catch (error) {
+    if (error && typeof error === "object" && "statusCode" in error) {
+      const statusError = error as { statusCode: number; message: string };
+      return res.status(statusError.statusCode).json({ error: statusError.message });
+    }
+    throw error;
+  }
+  const { payment, order, patient, profile, receiver, orderPayments } = receiptData;
 
   res.setHeader("Content-Type", "application/pdf");
   res.setHeader("Content-Disposition", `inline; filename="${payment.receiptNumber}.pdf"`);
@@ -1545,17 +1721,29 @@ api.get("/payments/:id/receipt", asyncRoute(async (req, res) => {
   pdf.text(`Date: ${payment.receivedAt.toLocaleString()}`);
   pdf.moveDown();
   pdf.text(`Amount paid: GH${String.fromCharCode(162)} ${numberValue(payment.amount).toFixed(2)}`, { continued: false });
+  if (numberValue(payment.discountAmount) > 0) {
+    pdf.text(`Discount applied: GH${String.fromCharCode(162)} ${numberValue(payment.discountAmount).toFixed(2)}`);
+  }
   pdf.text(`Payment mode: ${payment.method.replace("_", " ").toUpperCase()}`);
   if (payment.reference) pdf.text(`Reference: ${payment.reference}`);
-  const orderPayments = await db.select().from(payments)
-    .where(eq(payments.orderId, order.id))
-    .orderBy(asc(payments.receivedAt), asc(payments.id));
-  let receivedThroughReceipt = 0;
+  const totalMinorNow = toMinorUnits(order.totalAmount);
+  let receivedThroughReceiptMinor = 0;
+  let discountAfterReceiptMinor = 0;
+  let reachedReceipt = false;
   for (const orderPayment of orderPayments) {
-    receivedThroughReceipt += numberValue(orderPayment.amount);
-    if (orderPayment.id === payment.id) break;
+    const amountMinor = toMinorUnits(orderPayment.amount);
+    const discountMinor = toMinorUnits(orderPayment.discountAmount);
+    if (!reachedReceipt) {
+      receivedThroughReceiptMinor += amountMinor;
+    } else {
+      discountAfterReceiptMinor += discountMinor;
+    }
+    if (orderPayment.id === payment.id) {
+      reachedReceipt = true;
+    }
   }
-  pdf.text(`Outstanding: GH${String.fromCharCode(162)} ${Math.max(0, numberValue(order.totalAmount) - receivedThroughReceipt).toFixed(2)}`);
+  const totalMinorAtReceipt = totalMinorNow + discountAfterReceiptMinor;
+  pdf.text(`Outstanding: GH${String.fromCharCode(162)} ${(Math.max(0, totalMinorAtReceipt - receivedThroughReceiptMinor) / 100).toFixed(2)}`);
   pdf.moveDown();
   pdf.text(`Received by: ${receiver?.name || "Authorized user"}`);
   pdf.moveDown();
@@ -1579,28 +1767,22 @@ api.patch("/orders/:orderId/items/:itemId/status", requireRole("admin", "technic
 
 api.post("/orders/:orderId/items/:itemId/results", requireRole("admin", "technician"), asyncRoute(async (req, res) => {
   const body = z.object({
+    investigationComment: z.string().optional(),
     results: z.array(z.object({
       parameterId: z.uuid(),
       value: z.string().trim().min(1, "Result values cannot be blank"),
       abnormalFlag: z.enum(["normal", "high", "low", "critical"]).optional(),
       remarks: z.string().optional(),
-    })).min(1),
+    })),
   }).parse(req.body);
   const orderId = String(req.params.orderId);
   const itemId = String(req.params.itemId);
-  const parameterIds = [...new Set(body.results.map((result) => result.parameterId))];
-  const parameterRows = parameterIds.length
-    ? await db.select().from(parameters).where(sql`${parameters.id} in ${parameterIds}`)
-    : [];
+  const seenParameterIds = new Set<string>();
   for (const result of body.results) {
-    const parameter = parameterRows.find((row) => row.id === result.parameterId);
-    if (!parameter) return res.status(400).json({ error: "One or more parameters are invalid" });
-    const trimmedValue = result.value.trim();
-    if (parameter.dataType === "number" && !Number.isFinite(Number(trimmedValue))) {
-      return res.status(400).json({
-        error: `Enter a numeric value for ${parameter.name}`,
-      });
+    if (seenParameterIds.has(result.parameterId)) {
+      return res.status(400).json({ error: "Each parameter can have only one result per item" });
     }
+    seenParameterIds.add(result.parameterId);
   }
   try {
     await db.transaction(async (tx) => {
@@ -1618,7 +1800,36 @@ api.post("/orders/:orderId/items/:itemId/results", requireRole("admin", "technic
       where: and(eq(orderItems.id, itemId), eq(orderItems.orderId, orderId)),
     });
     if (!orderItem) throw Object.assign(new Error("Order item not found"), { statusCode: 404 });
-    await tx.delete(resultEntries).where(eq(resultEntries.orderItemId, itemId));
+    const investigation = await tx.query.investigations.findFirst({
+      where: eq(investigations.id, orderItem.investigationId),
+    });
+    const investigationParameters = investigation
+      ? await tx.select().from(parameters)
+          .where(eq(parameters.investigationId, investigation.id))
+      : [];
+    const investigationParameterIds = new Set(investigationParameters.map((parameter) => parameter.id));
+    if (body.results.some((result) => !investigationParameterIds.has(result.parameterId))) {
+      throw Object.assign(new Error("One or more parameters are invalid"), { statusCode: 400 });
+    }
+    const activeParameters = investigationParameters.filter((parameter) => parameter.active);
+    const submittedByParameter = new Map(
+      body.results.map((result) => [result.parameterId, result.value.trim()]),
+    );
+    if (activeParameters.some((parameter) => !submittedByParameter.get(parameter.id))) {
+      throw Object.assign(new Error("Enter a value for every active parameter"), { statusCode: 400 });
+    }
+    for (const result of body.results) {
+      const parameter = investigationParameters.find((row) => row.id === result.parameterId);
+      if (!parameter) {
+        throw Object.assign(new Error("One or more parameters are invalid"), { statusCode: 400 });
+      }
+      if (parameter.dataType === "number" && !Number.isFinite(Number(result.value.trim()))) {
+        throw Object.assign(new Error(`Enter a numeric value for ${parameter.name}`), { statusCode: 400 });
+      }
+    }
+    await tx.update(orderItems).set({
+      resultComment: body.investigationComment?.trim() || null,
+    }).where(eq(orderItems.id, itemId));
     const order = await tx.query.labOrders.findFirst({ where: eq(labOrders.id, orderItem.orderId) });
     const patient = order
       ? await tx.query.patients.findFirst({ where: eq(patients.id, order.patientId) })
@@ -1632,58 +1843,94 @@ api.post("/orders/:orderId/items/:itemId/results", requireRole("admin", "technic
           .where(sql`${parameterReferenceRanges.parameterId} in ${parameterIds}`)
           .orderBy(asc(parameterReferenceRanges.sortOrder), asc(parameterReferenceRanges.id))
       : [];
-    await tx.insert(resultEntries).values(body.results.map((result) => {
-      const parameter = parameterRows.find((row) => row.id === result.parameterId);
-      let abnormalFlag = result.abnormalFlag;
-      let referenceLow: string | null = null;
-      let referenceHigh: string | null = null;
-      const trimmedValue = result.value.trim();
-      const numericValue = trimmedValue === "" ? NaN : Number(trimmedValue);
-      let matchedRange = null;
-      if (parameter && Number.isFinite(numericValue)) {
-        const patientGender = patient?.gender?.toLowerCase();
-        const age = patient?.dateOfBirth ? calendarAge(patient.dateOfBirth, new Date()) : null;
-        const ageMatchesProfile = (range: typeof parameterReferenceRanges.$inferSelect) =>
-          age === null
-            ? range.ageMin === 0 && range.ageMax === null
-            : age >= range.ageMin &&
-              (range.ageMax === null || age <= range.ageMax);
-        const parameterRanges = rangeRows.filter((range) => range.parameterId === parameter.id);
-        matchedRange =
-          (patientGender
-            ? parameterRanges.find((range) =>
-                range.gender === patientGender && ageMatchesProfile(range))
-            : undefined) ||
-          parameterRanges.find((range) =>
-            range.gender === "all" && ageMatchesProfile(range)) ||
-          null;
+    if (body.results.length > 0) {
+      await tx.delete(resultEntries).where(eq(resultEntries.orderItemId, itemId));
+      await tx.insert(resultEntries).values(body.results.map((result) => {
+        const parameter = parameterRows.find((row) => row.id === result.parameterId);
+        let abnormalFlag = result.abnormalFlag;
+        let referenceLow: string | null = null;
+        let referenceHigh: string | null = null;
+        const trimmedValue = result.value.trim();
+        const numericValue = trimmedValue === "" ? NaN : Number(trimmedValue);
+        let matchedRange = null;
+        if (parameter && Number.isFinite(numericValue)) {
+          const patientGender = patient?.gender?.toLowerCase();
+          const age = patient?.dateOfBirth ? calendarAge(patient.dateOfBirth, new Date()) : null;
+          const ageMatchesProfile = (range: typeof parameterReferenceRanges.$inferSelect) =>
+            age === null
+              ? range.ageMin === 0 && range.ageMax === null
+              : age >= range.ageMin &&
+                (range.ageMax === null || age <= range.ageMax);
+          const parameterRanges = rangeRows.filter((range) => range.parameterId === parameter.id);
+          matchedRange =
+            (patientGender
+              ? parameterRanges.find((range) =>
+                  range.gender === patientGender && ageMatchesProfile(range))
+              : undefined) ||
+            parameterRanges.find((range) =>
+              range.gender === "all" && ageMatchesProfile(range)) ||
+            null;
+        }
+        if (parameter?.dataType === "number" && matchedRange && Number.isFinite(numericValue)) {
+          referenceLow = matchedRange.referenceLow;
+          referenceHigh = matchedRange.referenceHigh;
+          if (referenceLow != null && numericValue < Number(referenceLow)) abnormalFlag = "low";
+          else if (referenceHigh != null && numericValue > Number(referenceHigh)) abnormalFlag = "high";
+          else if (referenceLow != null || referenceHigh != null) abnormalFlag = "normal";
+        } else if (parameter?.dataType === "number" && Number.isFinite(numericValue) &&
+                   (parameter.referenceLow != null || parameter.referenceHigh != null)) {
+          referenceLow = parameter.referenceLow;
+          referenceHigh = parameter.referenceHigh;
+          if (referenceLow != null && numericValue < Number(referenceLow)) abnormalFlag = "low";
+          else if (referenceHigh != null && numericValue > Number(referenceHigh)) abnormalFlag = "high";
+          else abnormalFlag = "normal";
+        }
+        return {
+          orderItemId: itemId,
+          parameterId: result.parameterId,
+          value: trimmedValue,
+          abnormalFlag,
+          referenceLow,
+          referenceHigh,
+          remarks: result.remarks,
+          enteredBy: req.appUser!.id,
+        };
+      }));
+    }
+    let orderStatus: "completed" | "processing" = "processing";
+    if (lockedOrder.status === "completed") {
+      const items = await tx.select().from(orderItems)
+        .where(eq(orderItems.orderId, lockedOrder.id));
+      let allCompleted = true;
+      for (const currentItem of items) {
+        const currentInvestigation = await tx.query.investigations.findFirst({
+          where: eq(investigations.id, currentItem.investigationId),
+        });
+        if (!currentInvestigation) continue;
+        const itemParameters = await tx.select().from(parameters)
+          .where(and(
+            eq(parameters.investigationId, currentInvestigation.id),
+            eq(parameters.active, true),
+          ));
+        const existingResults = await tx.select().from(resultEntries)
+          .where(eq(resultEntries.orderItemId, currentItem.id));
+        const capturedIds = new Set(
+          existingResults
+            .filter((entry) => entry.value.trim().length > 0)
+            .map((entry) => entry.parameterId),
+        );
+        if (itemParameters.some((parameter) => !capturedIds.has(parameter.id))) {
+          allCompleted = false;
+          break;
+        }
       }
-      if (parameter?.dataType === "number" && matchedRange && Number.isFinite(numericValue)) {
-        referenceLow = matchedRange.referenceLow;
-        referenceHigh = matchedRange.referenceHigh;
-        if (referenceLow != null && numericValue < Number(referenceLow)) abnormalFlag = "low";
-        else if (referenceHigh != null && numericValue > Number(referenceHigh)) abnormalFlag = "high";
-        else if (referenceLow != null || referenceHigh != null) abnormalFlag = "normal";
-      } else if (parameter?.dataType === "number" && Number.isFinite(numericValue) &&
-                 (parameter.referenceLow != null || parameter.referenceHigh != null)) {
-        referenceLow = parameter.referenceLow;
-        referenceHigh = parameter.referenceHigh;
-        if (referenceLow != null && numericValue < Number(referenceLow)) abnormalFlag = "low";
-        else if (referenceHigh != null && numericValue > Number(referenceHigh)) abnormalFlag = "high";
-        else abnormalFlag = "normal";
+      if (allCompleted) {
+        orderStatus = "completed";
       }
-      return {
-        orderItemId: itemId,
-        parameterId: result.parameterId,
-        value: trimmedValue,
-        abnormalFlag,
-        referenceLow,
-        referenceHigh,
-        remarks: result.remarks,
-        enteredBy: req.appUser!.id,
-      };
-    }));
-    await tx.update(labOrders).set({ status: "processing" }).where(eq(labOrders.id, orderId));
+    }
+    await tx.update(labOrders).set({
+      status: orderStatus,
+    }).where(eq(labOrders.id, orderId));
     });
   } catch (error) {
     if (error && typeof error === "object" && "statusCode" in error) {
@@ -1757,73 +2004,276 @@ const buildLaboratoryReport = async (orderId: string) => {
   if (!order) throw Object.assign(new Error("Order not found"), { statusCode: 404 });
   if (order.status !== "completed") throw Object.assign(new Error("Report is available only after completion"), { statusCode: 409 });
   const patient = await db.query.patients.findFirst({ where: eq(patients.id, order.patientId) });
+  const facility = await db.query.facilities.findFirst({ where: eq(facilities.id, order.facilityId) });
   const profile = (await db.select().from(laboratoryProfiles).limit(1))[0];
   const items = await db.select().from(orderItems).where(eq(orderItems.orderId, order.id));
-  const pdf = new PDFDocument({ size: "A4", margin: 50 });
+  const pdf = new PDFDocument({ size: "A4", margin: 36 });
   const chunks: Buffer[] = [];
   pdf.on("data", (chunk: Buffer) => chunks.push(chunk));
   const completed = new Promise<Buffer>((resolve, reject) => {
     pdf.on("end", () => resolve(Buffer.concat(chunks)));
     pdf.on("error", reject);
   });
+  let logo: Buffer | null = null;
   if (profile?.logoUrl) {
     try {
-      const logo = await readLimitedImage(profile.logoUrl);
-      pdf.image(logo, (pdf.page.width - 64) / 2, pdf.y, {
-        fit: [64, 64],
-        align: "center",
-        valign: "center",
-      });
-      pdf.moveDown(3);
+      logo = await readLimitedImage(profile.logoUrl);
     } catch {
       // Report printing should continue when the remote logo is unavailable.
     }
   }
-  pdf.fontSize(18).text(profile?.name || "Laboratory", { align: "center" });
-  pdf.fontSize(10).text(profile?.address || "", { align: "center" });
-  if (profile?.phone) pdf.text(profile.phone, { align: "center" });
-  if (profile?.email) pdf.text(profile.email, { align: "center" });
-  if (profile?.slogan) pdf.fontSize(9).text(profile.slogan, { align: "center", oblique: true });
-  pdf.moveDown();
-  pdf.fontSize(16).text("Laboratory Test Report", { align: "center" });
-  pdf.moveDown();
-  pdf.fontSize(11).text(`Patient: ${patient?.firstName ?? ""} ${patient?.lastName ?? ""}`);
-  pdf.text(`Patient ID: ${patient?.patientNumber ?? ""}`);
-  pdf.text(`Order: ${order.orderNumber}`);
-  pdf.text(`Date: ${order.createdAt.toLocaleDateString()}`);
-  pdf.moveDown();
+
+  const formatDate = (date: Date) => {
+    const day = `${date.getDate()}`.padStart(2, "0");
+    const month = `${date.getMonth() + 1}`.padStart(2, "0");
+    return `${day}/${month}/${date.getFullYear()}`;
+  };
+  const pageLeft = pdf.page.margins.left;
+  const pageTop = pdf.page.margins.top;
+  const pageRight = pdf.page.width - pdf.page.margins.right;
+  const pageBottom = () => pdf.page.height - pdf.page.margins.bottom;
+  const pageWidth = pageRight - pageLeft;
+  const palette = {
+    border: "#1f5a9d",
+    accent: "#f6df83",
+    text: "#0f172a",
+    muted: "#334155",
+    flag: "#9f1239",
+  };
+
+  const drawSectionTitle = (title: string) => {
+    const y = pdf.y;
+    pdf.rect(pageLeft, y, pageWidth, 20).fillAndStroke(palette.accent, palette.border);
+    pdf.fillColor(palette.text).font("Helvetica-Bold").fontSize(10).text(title, pageLeft + 8, y + 6, {
+      width: pageWidth - 16,
+      align: "center",
+    });
+    pdf.y = y + 24;
+  };
+
+  const ensureSpace = (height: number) => {
+    if (pdf.y + height > pageBottom() - 70) {
+      pdf.addPage();
+      pdf.y = pageTop;
+    }
+  };
+
+  const patientName = `${patient?.firstName ?? ""} ${patient?.lastName ?? ""}`.trim();
+  const patientAge = patient?.dateOfBirth ? String(calendarAge(patient.dateOfBirth, order.createdAt)) : "";
+  const patientSex = patient?.gender || "";
+
+  const headerY = pdf.y;
+  const logoColumnWidth = 118;
+  const headerHeight = 84;
+  pdf.rect(pageLeft, headerY, pageWidth, headerHeight).lineWidth(1).strokeColor(palette.border).stroke();
+  pdf.moveTo(pageRight - logoColumnWidth, headerY).lineTo(pageRight - logoColumnWidth, headerY + headerHeight).strokeColor(palette.border).stroke();
+
+  pdf.fillColor(palette.text).font("Helvetica-Bold").fontSize(15).text((profile?.name || "Laboratory").toUpperCase(), pageLeft + 10, headerY + 10, {
+    width: pageWidth - logoColumnWidth - 20,
+  });
+  pdf.font("Helvetica").fontSize(9).fillColor(palette.muted);
+  if (profile?.address) {
+    pdf.text(profile.address, pageLeft + 10, headerY + 32, {
+      width: pageWidth - logoColumnWidth - 20,
+    });
+  }
+  if (profile?.phone) {
+    pdf.text(`Tel: ${profile.phone}`, pageLeft + 10, headerY + 45, {
+      width: pageWidth - logoColumnWidth - 20,
+    });
+  }
+  if (profile?.email) {
+    pdf.text(`Email: ${profile.email}`, pageLeft + 10, headerY + 58, {
+      width: pageWidth - logoColumnWidth - 20,
+    });
+  }
+  if (logo) {
+    try {
+      pdf.image(logo, pageRight - logoColumnWidth + 8, headerY + 8, {
+        fit: [logoColumnWidth - 16, headerHeight - 16],
+        align: "center",
+        valign: "center",
+      });
+    } catch {
+      // Report printing should continue when the logo image format is unsupported.
+    }
+  }
+
+  pdf.font("Helvetica-Bold").fontSize(9).fillColor(palette.text).text(
+    `DATE: ${formatDate(order.createdAt)}`,
+    pageRight - 160,
+    headerY + headerHeight + 4,
+    { width: 160, align: "right" },
+  );
+  pdf.y = headerY + headerHeight + 20;
+
+  ensureSpace(84);
+  drawSectionTitle("CLIENT INFORMATION");
+  const infoY = pdf.y;
+  const infoHeight = 66;
+  const splitX = pageLeft + pageWidth * 0.72;
+  const firstRowY = infoY + infoHeight / 3;
+  const secondRowY = infoY + (infoHeight * 2) / 3;
+  pdf.rect(pageLeft, infoY, pageWidth, infoHeight).strokeColor(palette.border).stroke();
+  pdf.moveTo(splitX, infoY).lineTo(splitX, infoY + infoHeight).strokeColor(palette.border).stroke();
+  pdf.moveTo(pageLeft, firstRowY).lineTo(pageRight, firstRowY).strokeColor(palette.border).stroke();
+  pdf.moveTo(pageLeft, secondRowY).lineTo(pageRight, secondRowY).strokeColor(palette.border).stroke();
+
+  const writeInfoCell = (x: number, y: number, width: number, label: string, value: string) => {
+    const labelWidth = Math.min(60, width * 0.28);
+    pdf.font("Helvetica-Bold").fontSize(9).fillColor(palette.text).text(label, x + 6, y + 6, { width: labelWidth });
+    pdf.font("Helvetica").fontSize(9).fillColor(palette.text).text(value || "—", x + labelWidth + 8, y + 6, {
+      width: width - labelWidth - 14,
+    });
+  };
+  writeInfoCell(pageLeft, infoY, splitX - pageLeft, "NAME:", patientName);
+  writeInfoCell(splitX, infoY, pageRight - splitX, "AGE:", patientAge);
+  writeInfoCell(pageLeft, firstRowY, splitX - pageLeft, "FACILITY:", facility?.name || "—");
+  writeInfoCell(splitX, firstRowY, pageRight - splitX, "SEX:", patientSex || "—");
+  writeInfoCell(pageLeft, secondRowY, splitX - pageLeft, "PATIENT ID:", patient?.patientNumber || "—");
+  writeInfoCell(splitX, secondRowY, pageRight - splitX, "ORDER NO:", order.orderNumber || "—");
+  pdf.y = infoY + infoHeight + 10;
 
   for (const item of items) {
     const investigation = await db.query.investigations.findFirst({ where: eq(investigations.id, item.investigationId) });
-    pdf.fontSize(12).text(investigation?.name || "Investigation", { underline: true });
-    const rows = await db.select().from(resultEntries).where(eq(resultEntries.orderItemId, item.id));
-    for (const row of rows) {
-      const parameter = await db.query.parameters.findFirst({ where: eq(parameters.id, row.parameterId) });
-      pdf.fontSize(10).text(`${parameter?.name ?? "Parameter"}: ${row.value}${parameter?.unit ? ` ${parameter.unit}` : ""}${row.abnormalFlag ? ` (${row.abnormalFlag})` : ""}`);
-      if (row.referenceLow != null || row.referenceHigh != null) {
-        const interval = `${row.referenceLow != null ? row.referenceLow : "—"} to ${row.referenceHigh != null ? row.referenceHigh : "—"}${parameter?.unit ? ` ${parameter.unit}` : ""}`;
-        pdf.fontSize(8).text(`Reference interval: ${interval}`);
-      } else if (parameter?.referenceRange) {
-        pdf.fontSize(8).text(`Reference: ${parameter.referenceRange}`);
+    const resultRows = await db.select().from(resultEntries)
+      .where(eq(resultEntries.orderItemId, item.id))
+      .orderBy(asc(resultEntries.enteredAt), asc(resultEntries.id));
+    const parameterIds = [...new Set(resultRows.map((row) => row.parameterId))];
+    const parameterRows = parameterIds.length
+      ? await db.select().from(parameters).where(sql`${parameters.id} in ${parameterIds}`)
+      : [];
+    const parameterById = new Map(parameterRows.map((row) => [row.id, row]));
+    const title = `${(investigation?.name || "Investigation").toUpperCase()} TEST REPORT`;
+
+    ensureSpace(44);
+    drawSectionTitle(title);
+    const columnWidths = [
+      pageWidth * 0.42,
+      pageWidth * 0.2,
+      pageWidth * 0.13,
+      pageWidth * 0.13,
+      pageWidth * 0.12,
+    ];
+    const tableHeaders = ["PARAMETER / TEST TYPE", "RESULT", "LOWER LIMIT", "UPPER LIMIT", "FLAG"];
+    const drawTableHeader = () => {
+      const y = pdf.y;
+      const headerHeight = 22;
+      pdf.rect(pageLeft, y, pageWidth, headerHeight).fillAndStroke(palette.accent, palette.border);
+      let x = pageLeft;
+      for (let index = 0; index < columnWidths.length; index += 1) {
+        const width = columnWidths[index];
+        pdf.font("Helvetica-Bold").fontSize(8.5).fillColor(palette.text).text(tableHeaders[index], x + 4, y + 7, {
+          width: width - 8,
+          align: "center",
+        });
+        if (index < columnWidths.length - 1) {
+          pdf.moveTo(x + width, y).lineTo(x + width, y + headerHeight).strokeColor(palette.border).stroke();
+        }
+        x += width;
       }
+      pdf.y = y + headerHeight;
+    };
+    drawTableHeader();
+
+    const reportRows = resultRows.length
+      ? resultRows.map((row) => {
+          const parameter = parameterById.get(row.parameterId);
+          const valueWithUnit = `${row.value}${parameter?.unit ? ` ${parameter.unit}` : ""}`;
+          const hasNoNumericBounds = row.referenceLow == null && row.referenceHigh == null;
+          const referenceRangeFallback = parameter?.referenceRange?.trim() || "—";
+          return {
+            parameter: parameter?.name ?? "Parameter",
+            value: valueWithUnit,
+            low: hasNoNumericBounds
+              ? referenceRangeFallback
+              : row.referenceLow != null ? String(row.referenceLow) : "—",
+            high: hasNoNumericBounds
+              ? "—"
+              : row.referenceHigh != null ? String(row.referenceHigh) : "—",
+            flag: row.abnormalFlag ? row.abnormalFlag.toUpperCase() : "",
+          };
+        })
+      : [{ parameter: "No result entries captured", value: "—", low: "—", high: "—", flag: "" }];
+
+    for (const row of reportRows) {
+      const rowValues = [row.parameter, row.value, row.low, row.high, row.flag];
+      const rowHeight = Math.max(
+        20,
+        ...rowValues.map((value, index) => {
+          pdf.font(index === 4 && row.flag ? "Helvetica-Bold" : "Helvetica").fontSize(9);
+          return Math.ceil(pdf.heightOfString(value, { width: columnWidths[index] - 8, align: "left" }) + 8);
+        }),
+      );
+      if (pdf.y + rowHeight > pageBottom() - 70) {
+        pdf.addPage();
+        pdf.y = pageTop;
+        drawTableHeader();
+      }
+
+      const rowY = pdf.y;
+      pdf.rect(pageLeft, rowY, pageWidth, rowHeight).strokeColor(palette.border).stroke();
+      let x = pageLeft;
+      for (let index = 0; index < columnWidths.length; index += 1) {
+        const width = columnWidths[index];
+        if (index < columnWidths.length - 1) {
+          pdf.moveTo(x + width, rowY).lineTo(x + width, rowY + rowHeight).strokeColor(palette.border).stroke();
+        }
+        pdf.font(index === 4 && row.flag ? "Helvetica-Bold" : "Helvetica").fontSize(9).fillColor(
+          index === 4 && row.flag ? palette.flag : palette.text,
+        ).text(rowValues[index], x + 4, rowY + 6, {
+          width: width - 8,
+          align: index === 0 ? "left" : "center",
+        });
+        x += width;
+      }
+      pdf.y = rowY + rowHeight;
     }
-    pdf.moveDown();
+
+    if (item.resultComment?.trim()) {
+      const comment = item.resultComment.trim();
+      const commentHeight = Math.ceil(pdf.heightOfString(comment, { width: pageWidth - 82 }) + 12);
+      ensureSpace(commentHeight + 6);
+      const commentY = pdf.y + 2;
+      pdf.rect(pageLeft, commentY, pageWidth, commentHeight).strokeColor(palette.border).stroke();
+      pdf.font("Helvetica-Bold").fontSize(9).fillColor(palette.text).text("REMARK:", pageLeft + 6, commentY + 6, {
+        width: 72,
+      });
+      pdf.font("Helvetica").fontSize(9).fillColor(palette.text).text(comment, pageLeft + 80, commentY + 6, {
+        width: pageWidth - 86,
+      });
+      pdf.y = commentY + commentHeight + 8;
+    } else {
+      pdf.y += 8;
+    }
   }
-  const bottomY = pdf.page.height - pdf.page.margins.bottom;
-  let signatureY = pdf.y;
-  if (signatureY + 55 > bottomY) {
+
+  if (items.length === 0) {
+    ensureSpace(40);
+    drawSectionTitle("LABORATORY TEST REPORT");
+    pdf.font("Helvetica").fontSize(10).fillColor(palette.text).text("No investigations found for this order.", pageLeft, pdf.y + 8, {
+      width: pageWidth,
+      align: "center",
+    });
+    pdf.y += 28;
+  }
+
+  const footerHeight = 52;
+  if (pdf.y + footerHeight > pageBottom()) {
     pdf.addPage();
-    signatureY = pdf.y;
-  } else {
-    signatureY += 20;
+    pdf.y = pageTop;
   }
-  pdf.moveTo(pdf.page.margins.left, signatureY);
-  pdf.lineTo(pdf.page.margins.left + 180, signatureY);
-  pdf.stroke();
-  pdf.y = signatureY + 8;
-  pdf.fontSize(10).text("Authorized Laboratory Scientist", {
-    width: 180,
-    align: "left",
+  const footerY = Math.max(pdf.y + 12, pageBottom() - footerHeight + 8);
+  const signatureWidth = 220;
+  pdf.moveTo(pageLeft, footerY).lineTo(pageLeft + signatureWidth, footerY).strokeColor(palette.border).stroke();
+  pdf.moveTo(pageRight - signatureWidth, footerY).lineTo(pageRight, footerY).strokeColor(palette.border).stroke();
+  pdf.font("Helvetica-Bold").fontSize(10).fillColor(palette.text).text("TEST BY", pageLeft, footerY + 8, {
+    width: signatureWidth,
+    align: "center",
+  });
+  pdf.font("Helvetica-Bold").fontSize(10).fillColor(palette.text).text("REPORT BY / SIGN", pageRight - signatureWidth, footerY + 8, {
+    width: signatureWidth,
+    align: "center",
   });
   pdf.end();
   return { order, buffer: await completed };

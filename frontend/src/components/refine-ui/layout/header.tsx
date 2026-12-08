@@ -18,6 +18,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { InputPassword } from "@/components/refine-ui/form/input-password";
 import { cn } from "@/lib/utils";
 import {
   useActiveAuthProvider,
@@ -161,6 +162,9 @@ const UserDropdown = ({ compact = false }: { compact?: boolean }) => {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [image, setImage] = useState("");
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmNewPassword, setConfirmNewPassword] = useState("");
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
 
@@ -179,6 +183,9 @@ const UserDropdown = ({ compact = false }: { compact?: boolean }) => {
     setName(identity?.name || "");
     setEmail(identity?.email || "");
     setImage(identity?.avatar || "");
+    setCurrentPassword("");
+    setNewPassword("");
+    setConfirmNewPassword("");
     setEditOpen(true);
   };
 
@@ -215,18 +222,42 @@ const UserDropdown = ({ compact = false }: { compact?: boolean }) => {
   };
 
   const saveProfile = async () => {
+    const wantsPasswordChange = currentPassword.length > 0 || newPassword.length > 0 || confirmNewPassword.length > 0;
+    if (wantsPasswordChange) {
+      if (!currentPassword || !newPassword || !confirmNewPassword) {
+        toast.error("Enter current password, new password, and confirm password.");
+        return;
+      }
+      if (newPassword.length < 8) {
+        toast.error("New password must be at least 8 characters.");
+        return;
+      }
+      if (newPassword !== confirmNewPassword) {
+        toast.error("New password and confirm password do not match.");
+        return;
+      }
+    }
     setSaving(true);
     try {
       const response = await fetch(`${API_URL}/api/users/me/profile`, {
         method: "PATCH",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, email, image: image || null }),
+        body: JSON.stringify({
+          name,
+          email,
+          image: image || null,
+          currentPassword: wantsPasswordChange ? currentPassword : undefined,
+          newPassword: wantsPasswordChange ? newPassword : undefined,
+        }),
       });
       const result = await response.json().catch(() => null);
       if (!response.ok) throw new Error(result?.error || "Unable to update profile");
       toast.success("Profile updated");
       setEditOpen(false);
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmNewPassword("");
       await refetch?.();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Unable to update profile");
@@ -281,7 +312,7 @@ const UserDropdown = ({ compact = false }: { compact?: boolean }) => {
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Edit profile</DialogTitle>
-            <DialogDescription>Update your name, email, and profile image.</DialogDescription>
+            <DialogDescription>Update your name, email, profile image, and password.</DialogDescription>
           </DialogHeader>
           <div className="grid gap-4 py-2">
             <div className="flex items-center gap-4">
@@ -314,10 +345,42 @@ const UserDropdown = ({ compact = false }: { compact?: boolean }) => {
               <Label htmlFor="profileEmail">Email</Label>
               <Input id="profileEmail" type="email" value={email} onChange={(event) => setEmail(event.target.value)} required />
             </div>
+            <div className="space-y-2">
+              <Label htmlFor="profileCurrentPassword">Current password</Label>
+              <InputPassword
+                id="profileCurrentPassword"
+                value={currentPassword}
+                onChange={(event) => setCurrentPassword(event.target.value)}
+                placeholder="Enter current password to change password"
+                toggleLabel="current password"
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="profileNewPassword">New password</Label>
+              <InputPassword
+                id="profileNewPassword"
+                value={newPassword}
+                onChange={(event) => setNewPassword(event.target.value)}
+                placeholder="Minimum 8 characters"
+                toggleLabel="new password"
+                autoComplete="new-password"
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="profileConfirmNewPassword">Confirm new password</Label>
+              <InputPassword
+                id="profileConfirmNewPassword"
+                value={confirmNewPassword}
+                onChange={(event) => setConfirmNewPassword(event.target.value)}
+                placeholder="Re-enter new password"
+                toggleLabel="confirm new password"
+                autoComplete="new-password"
+              />
+            </div>
           </div>
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setEditOpen(false)}>Cancel</Button>
-            <Button type="button" onClick={() => void saveProfile()} disabled={saving || uploading || name.trim().length < 2}>
+            <Button type="button" variant="outline" className="cursor-pointer" onClick={() => setEditOpen(false)}>Cancel</Button>
+            <Button type="button" className="cursor-pointer" onClick={() => void saveProfile()} disabled={saving || uploading || name.trim().length < 2}>
               {saving ? "Saving..." : "Save"}
             </Button>
           </DialogFooter>

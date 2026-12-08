@@ -5,9 +5,11 @@ import { cn } from "@/lib/utils";
 import { Eye, EyeOff } from "lucide-react";
 import { useState } from "react";
 
-type InputPasswordProps = React.ComponentProps<"input">;
+type InputPasswordProps = React.ComponentProps<"input"> & {
+  toggleLabel?: string;
+};
 
-export const InputPassword = ({ className, ...props }: InputPasswordProps) => {
+export const InputPassword = ({ className, toggleLabel = "password", ...props }: InputPasswordProps) => {
   const [showPassword, setShowPassword] = useState(false);
 
   return (
@@ -24,6 +26,8 @@ export const InputPassword = ({ className, ...props }: InputPasswordProps) => {
           "absolute right-3 top-1/2 -translate-y-1/2"
         )}
         onClick={() => setShowPassword(!showPassword)}
+        aria-label={`${showPassword ? "Hide" : "Show"} ${toggleLabel}`}
+        aria-pressed={showPassword}
       >
         {showPassword ? (
           <EyeOff size={18} className={cn("text-gray-500")} />

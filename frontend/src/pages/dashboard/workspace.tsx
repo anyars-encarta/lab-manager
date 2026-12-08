@@ -45,6 +45,7 @@ import { openPaystackCheckout } from "@/lib/paystack-inline";
 import { DataTablePagination } from "@/components/refine-ui/data-table/data-table-pagination";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import {
   Select,
   SelectContent,
@@ -146,10 +147,13 @@ export function LaboratoryWorkspace({ section }: Props) {
   const [paymentOrder, setPaymentOrder] = useState<any>(null);
   const [paymentMethod, setPaymentMethod] = useState("cash");
   const [paymentAmount, setPaymentAmount] = useState("");
+  const [paymentDiscount, setPaymentDiscount] = useState("");
   const [paymentReference, setPaymentReference] = useState("");
   const [paystackReference, setPaystackReference] = useState<{
     orderId: string;
     reference: string;
+    method: string;
+    chargedAmountMinor: number;
   } | null>(null);
   const [paymentSaving, setPaymentSaving] = useState(false);
   const [paymentError, setPaymentError] = useState("");
@@ -159,6 +163,7 @@ export function LaboratoryWorkspace({ section }: Props) {
     abnormalFlag?: "normal" | "high" | "low" | "critical";
     remarks: string;
   }>>({});
+  const [resultComments, setResultComments] = useState<Record<string, string>>({});
   const [resultSaving, setResultSaving] = useState(false);
   const [resultError, setResultError] = useState("");
   const resultRequestGeneration = useRef(0);
@@ -167,11 +172,15 @@ export function LaboratoryWorkspace({ section }: Props) {
     abnormalFlag?: "normal" | "high" | "low" | "critical";
     remarks: string;
   }>>({});
+  const resultCommentsRef = useRef<Record<string, string>>({});
   const requestGeneration = useRef(0);
   const [TitleIcon] = [titles[section][2]];
   useEffect(() => {
     resultDraftRef.current = resultDraft;
   }, [resultDraft]);
+  useEffect(() => {
+    resultCommentsRef.current = resultComments;
+  }, [resultComments]);
 
   const load = async () => {
     const generation = ++requestGeneration.current;
@@ -631,6 +640,38 @@ export function LaboratoryWorkspace({ section }: Props) {
   };
 
   const openPayment = async (order: any) => {
+    const toMinorUnits = (value: unknown) =>
+      Math.round(Number(value || 0) * 100);
+    const storageKey = "lab-manager:paystack-charge";
+    const readStoredPaystackReference = () => {
+      try {
+        const raw = window.localStorage.getItem(storageKey);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw) as {
+          orderId?: string;
+          reference?: string;
+          method?: string;
+          chargedAmountMinor?: number;
+        };
+        if (
+          parsed &&
+          typeof parsed.orderId === "string" &&
+          typeof parsed.reference === "string" &&
+          typeof parsed.method === "string" &&
+          Number.isFinite(parsed.chargedAmountMinor)
+        ) {
+          return {
+            orderId: parsed.orderId,
+            reference: parsed.reference,
+            method: parsed.method,
+            chargedAmountMinor: Number(parsed.chargedAmountMinor),
+          };
+        }
+      } catch {
+        // Ignore invalid persisted checkout state.
+      }
+      return null;
+    };
     setOrderActionLoading((current) => ({ ...current, [order.id]: "payment" }));
     const outstanding = Math.max(
       0,
@@ -648,8 +689,26 @@ export function LaboratoryWorkspace({ section }: Props) {
     setPaymentOrder(detailedOrder);
     setPaymentMethod("cash");
     setPaymentAmount(outstanding.toFixed(2));
+    setPaymentDiscount("0");
     setPaymentReference("");
-    setPaystackReference(null);
+    const storedReference = readStoredPaystackReference();
+    const outstandingMinor = Math.max(
+      0,
+      toMinorUnits(detailedOrder.totalAmount) - toMinorUnits(detailedOrder.paidAmount),
+    );
+    if (
+      storedReference &&
+      storedReference.orderId === detailedOrder.id &&
+      storedReference.method === "mobile_money" &&
+      storedReference.chargedAmountMinor > 0 &&
+      storedReference.chargedAmountMinor <= outstandingMinor
+    ) {
+      setPaystackReference(storedReference);
+      setPaymentMethod("mobile_money");
+      setPaymentAmount((storedReference.chargedAmountMinor / 100).toFixed(2));
+    } else {
+      setPaystackReference(null);
+    }
     setPaymentError("");
     setOrderActionLoading((current) => {
       if (current[order.id] !== "payment") return current;
@@ -659,11 +718,35 @@ export function LaboratoryWorkspace({ section }: Props) {
     });
   };
 
-  const recordPayment = async (reference?: string) => {
+  const recordPayment = async (
+    reference?: string,
+    settledChargeReference?: string,
+  ) => {
     if (!paymentOrder) return;
     const amount = Number(paymentAmount);
-    if (!Number.isFinite(amount) || amount <= 0) {
+    const discountAmount = Number(paymentDiscount || "0");
+    const toMinorUnits = (value: unknown) =>
+      Math.round(Number(value || 0) * 100);
+    const outstandingMinor = Math.max(
+      0,
+      toMinorUnits(paymentOrder.totalAmount) - toMinorUnits(paymentOrder.paidAmount),
+    );
+    const amountMinor = toMinorUnits(amount);
+    const discountMinor = toMinorUnits(discountAmount);
+    if (!Number.isFinite(amount) || amount < 0) {
       setPaymentError("Enter a valid payment amount.");
+      return;
+    }
+    if (!Number.isFinite(discountAmount) || discountAmount < 0) {
+      setPaymentError("Enter a valid discount amount.");
+      return;
+    }
+    if (amount <= 0 && discountAmount <= 0) {
+      setPaymentError("Enter a payment amount or discount amount.");
+      return;
+    }
+    if (amountMinor + discountMinor > outstandingMinor) {
+      setPaymentError("Payment and discount exceed outstanding balance.");
       return;
     }
     setPaymentSaving(true);
@@ -677,6 +760,7 @@ export function LaboratoryWorkspace({ section }: Props) {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             amount,
+            discountAmount,
             method: paymentMethod,
             reference: reference || paymentReference || undefined,
           }),
@@ -685,7 +769,42 @@ export function LaboratoryWorkspace({ section }: Props) {
       const payment = await response.json().catch(() => null);
       if (!response.ok)
         throw new Error(payment?.error || "Unable to receive payment");
-      setPaystackReference(null);
+      const appliedReference = reference || paymentReference || "";
+      const settledReference = (settledChargeReference || "").trim();
+      const storageKey = "lab-manager:paystack-charge";
+      if (settledReference && paymentMethod === "mobile_money") {
+        try {
+          const raw = window.localStorage.getItem(storageKey);
+          if (raw) {
+            const stored = JSON.parse(raw) as {
+              orderId?: string;
+              reference?: string;
+              method?: string;
+              chargedAmountMinor?: number;
+            };
+            const isMatchingStoredCharge =
+              stored?.orderId === paymentOrder.id &&
+              stored?.method === paymentMethod &&
+              stored?.reference === settledReference &&
+              Number(stored?.chargedAmountMinor) === amountMinor;
+            if (isMatchingStoredCharge) {
+              window.localStorage.removeItem(storageKey);
+            }
+          }
+        } catch {
+          // Keep the successful payment flow even if storage cleanup fails.
+        }
+      }
+      if (
+        settledReference &&
+        paystackReference &&
+        paystackReference.orderId === paymentOrder.id &&
+        paystackReference.method === paymentMethod &&
+        paystackReference.reference === settledReference &&
+        paystackReference.chargedAmountMinor === amountMinor
+      ) {
+        setPaystackReference(null);
+      }
       toast.success("Payment received", {
         description: `Receipt ${payment.receiptNumber} was created.`,
       });
@@ -718,18 +837,40 @@ export function LaboratoryWorkspace({ section }: Props) {
   };
 
   const startPayment = async () => {
+    if (!paymentOrder) return;
     if (paymentMethod !== "mobile_money") {
       await recordPayment();
       return;
     }
-    if (paystackReference && paystackReference.orderId === paymentOrder.id) {
-      await recordPayment(paystackReference.reference);
+    const toMinorUnits = (value: unknown) =>
+      Math.round(Number(value || 0) * 100);
+    const amount = Number(paymentAmount);
+    const discountAmount = Number(paymentDiscount || "0");
+    const amountMinor = toMinorUnits(amount);
+    const discountMinor = toMinorUnits(discountAmount);
+    const outstandingMinor = Math.max(
+      0,
+      toMinorUnits(paymentOrder.totalAmount) - toMinorUnits(paymentOrder.paidAmount),
+    );
+    if (paystackReference &&
+      paystackReference.orderId === paymentOrder.id &&
+      paystackReference.method === paymentMethod &&
+      paystackReference.chargedAmountMinor === amountMinor &&
+      amountMinor + discountMinor <= outstandingMinor) {
+      await recordPayment(paystackReference.reference, paystackReference.reference);
       return;
     }
     try {
-      const amount = Number(paymentAmount);
       if (!Number.isFinite(amount) || amount <= 0) {
-        setPaymentError("Enter a valid payment amount.");
+        setPaymentError("Enter a valid mobile money payment amount.");
+        return;
+      }
+      if (!Number.isFinite(discountAmount) || discountAmount < 0) {
+        setPaymentError("Enter a valid discount amount.");
+        return;
+      }
+      if (amountMinor + discountMinor > outstandingMinor) {
+        setPaymentError("Payment and discount exceed outstanding balance.");
         return;
       }
       const configResponse = await fetch(
@@ -765,11 +906,19 @@ export function LaboratoryWorkspace({ section }: Props) {
             return;
           }
           const retainedReference = String(reference);
-          setPaystackReference({
+          const retainedCharge = {
             orderId: paymentOrder.id,
             reference: retainedReference,
-          });
-          void recordPayment(retainedReference);
+            method: paymentMethod,
+            chargedAmountMinor: amountMinor,
+          };
+          try {
+            window.localStorage.setItem("lab-manager:paystack-charge", JSON.stringify(retainedCharge));
+          } catch {
+            // Keep in-memory charge recovery when persistent storage is unavailable.
+          }
+          setPaystackReference(retainedCharge);
+          void recordPayment(retainedReference, retainedReference);
         },
         onClose: () => toast.info("Paystack checkout closed"),
       });
@@ -789,7 +938,9 @@ export function LaboratoryWorkspace({ section }: Props) {
     setResultError("");
     if (ownsResultsLoading) {
       setResultDraft({});
+      setResultComments({});
       resultDraftRef.current = {};
+      resultCommentsRef.current = {};
       setResultOrder(null);
     }
     try {
@@ -800,7 +951,12 @@ export function LaboratoryWorkspace({ section }: Props) {
       if (generation !== resultRequestGeneration.current) return;
       if (!response.ok) throw new Error(detailed?.error || "Unable to load laboratory order");
       const draft: typeof resultDraft = {};
+      const commentsDraft: Record<string, string> = {};
       for (const item of detailed.items || []) {
+        const persistedComment = item.resultComment || "";
+        commentsDraft[item.id] = preserveUnsaved
+          ? resultCommentsRef.current[item.id] ?? persistedComment
+          : persistedComment;
         for (const parameter of item.parameters || []) {
           const existing = (item.results || []).find(
             (result: any) => result.parameterId === parameter.id,
@@ -817,7 +973,9 @@ export function LaboratoryWorkspace({ section }: Props) {
         }
       }
       resultDraftRef.current = draft;
+      resultCommentsRef.current = commentsDraft;
       setResultDraft(draft);
+      setResultComments(commentsDraft);
       setResultOrder(detailed);
     } catch (error) {
       if (generation === resultRequestGeneration.current) {
@@ -839,14 +997,15 @@ export function LaboratoryWorkspace({ section }: Props) {
     setResultSaving(true);
     setResultError("");
     try {
-      const results = (item.parameters || [])
-        .filter((parameter: any) => parameter.active)
+      const activeParameters = (item.parameters || [])
+        .filter((parameter: any) => parameter.active);
+      const results = activeParameters
         .map((parameter: any) => ({
           parameterId: parameter.id,
           value: resultDraft[`${item.id}:${parameter.id}`]?.value || "",
           remarks: resultDraft[`${item.id}:${parameter.id}`]?.remarks || "",
         }));
-      if (results.some((result: any) => !result.value.trim())) {
+      if (activeParameters.length > 0 && results.some((result: any) => !result.value.trim())) {
         throw new Error("Enter a value for every active parameter");
       }
       const response = await fetch(
@@ -855,7 +1014,10 @@ export function LaboratoryWorkspace({ section }: Props) {
           method: "POST",
           credentials: "include",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ results }),
+          body: JSON.stringify({
+            results,
+            investigationComment: resultComments[item.id] || "",
+          }),
         },
       );
       const saved = await response.json().catch(() => null);
@@ -887,7 +1049,10 @@ export function LaboratoryWorkspace({ section }: Props) {
           draft.remarks !== (persisted?.remarks || "");
       }),
     );
-    if (dirtyDraft) {
+    const dirtyComments = (resultOrder.items || []).some((item: any) =>
+      (resultCommentsRef.current[item.id] || "").trim() !== (item.resultComment || "").trim(),
+    );
+    if (dirtyDraft || dirtyComments) {
       const message = "Save or revert all changed results before completing the report.";
       setResultError(message);
       toast.error("Unsaved result changes", { description: message });
@@ -905,7 +1070,9 @@ export function LaboratoryWorkspace({ section }: Props) {
       toast.success("Report completed");
       ++resultRequestGeneration.current;
       resultDraftRef.current = {};
+      resultCommentsRef.current = {};
       setResultDraft({});
+      setResultComments({});
       setResultOrder(null);
       await load();
     } catch (error) {
@@ -1224,7 +1391,12 @@ export function LaboratoryWorkspace({ section }: Props) {
                       <>
                         <FacilityField facilities={facilities} />
                         <PatientField patients={patients} />
-                        <WorkspaceClinicianSelect clinicians={clinicians} value={clinicianId} onChange={setClinicianId} />
+                        <WorkspaceClinicianSelect
+                          clinicians={clinicians}
+                          loading={clinicianDirectoryLoading}
+                          value={clinicianId}
+                          onChange={setClinicianId}
+                        />
                         <Field name="claimCheckCode" label="Claims Check Code (CCC)" />
                         <InvestigationField investigations={investigations} />
                       </>
@@ -1307,7 +1479,7 @@ export function LaboratoryWorkspace({ section }: Props) {
       ) : (
         <Card className="animate-in fade-in slide-in-from-bottom-2 duration-500">
           <CardHeader className="border-b">
-            <div className="flex items-center justify-between gap-3">
+            <div className="flex flex-col xl:flex-row items-start xl:items-center justify-between gap-3">
               <div>
                 <CardTitle className="text-base">Records</CardTitle>
                 <CardDescription>
@@ -1318,7 +1490,7 @@ export function LaboratoryWorkspace({ section }: Props) {
                     : `${filtered.length} record(s)`}
                 </CardDescription>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 {section === "claims" && role === "admin" && (
                   <>
                     <div className="flex items-center gap-2">
@@ -1356,7 +1528,7 @@ export function LaboratoryWorkspace({ section }: Props) {
                     </Button>
                   </>
                 )}
-                <div className="relative w-full max-w-xs">
+                <div className="relative w-full max-w-lg">
                   <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
                   <Input
                     className="pl-9"
@@ -1491,7 +1663,9 @@ export function LaboratoryWorkspace({ section }: Props) {
           if (!open && !resultSaving) {
             ++resultRequestGeneration.current;
             resultDraftRef.current = {};
+            resultCommentsRef.current = {};
             setResultDraft({});
+            setResultComments({});
             setResultOrder(null);
             setResultError("");
           }
@@ -1596,6 +1770,22 @@ export function LaboratoryWorkspace({ section }: Props) {
                       </div>
                     );
                   })}
+                  <div className="space-y-2 rounded-md border p-3">
+                    <Label htmlFor={`investigation-comment-${item.id}`}>
+                      Investigation comment
+                    </Label>
+                    <Textarea
+                      id={`investigation-comment-${item.id}`}
+                      placeholder="Add comment for this investigation"
+                      value={resultComments[item.id] || ""}
+                      onChange={(event) =>
+                        setResultComments((current) => ({
+                          ...current,
+                          [item.id]: event.target.value,
+                        }))
+                      }
+                    />
+                  </div>
                   <Button
                     type="button"
                     variant="outline"
@@ -1621,7 +1811,9 @@ export function LaboratoryWorkspace({ section }: Props) {
               onClick={() => {
                 ++resultRequestGeneration.current;
                 resultDraftRef.current = {};
+                resultCommentsRef.current = {};
                 setResultDraft({});
+                setResultComments({});
                 setResultOrder(null);
                 setResultError("");
               }}
@@ -1695,12 +1887,25 @@ export function LaboratoryWorkspace({ section }: Props) {
               <Input
                 id="paymentAmount"
                 type="number"
-                min="0.01"
+                min="0"
                 step="0.01"
                 value={paymentAmount}
                 onChange={(event) => {
                   setPaymentAmount(event.target.value);
                   setPaystackReference(null);
+                }}
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="paymentDiscount">Discount (GH₵)</Label>
+              <Input
+                id="paymentDiscount"
+                type="number"
+                min="0"
+                step="0.01"
+                value={paymentDiscount}
+                onChange={(event) => {
+                  setPaymentDiscount(event.target.value);
                 }}
               />
             </div>
@@ -1737,7 +1942,13 @@ export function LaboratoryWorkspace({ section }: Props) {
               type="button"
               className="cursor-pointer"
               onClick={() => void startPayment()}
-              disabled={paymentSaving || Number(paymentAmount) <= 0}
+              disabled={
+                paymentSaving ||
+                (!Number.isFinite(Number(paymentAmount)) || Number(paymentAmount) < 0) ||
+                (!Number.isFinite(Number(paymentDiscount || "0")) || Number(paymentDiscount || "0") < 0) ||
+                (Number(paymentAmount) <= 0 && Number(paymentDiscount || "0") <= 0) ||
+                (paymentMethod === "mobile_money" && Number(paymentAmount) <= 0)
+              }
             >
               {paymentSaving
                 ? "Processing..."
@@ -1754,10 +1965,12 @@ export function LaboratoryWorkspace({ section }: Props) {
 
 function WorkspaceClinicianSelect({
   clinicians,
+  loading,
   value,
   onChange,
 }: {
   clinicians: any[];
+  loading: boolean;
   value: string;
   onChange: (value: string) => void;
 }) {
@@ -1775,18 +1988,34 @@ function WorkspaceClinicianSelect({
       <Label>Clinician <span className="text-destructive">*</span></Label>
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger asChild>
-          <Button type="button" variant="outline" role="combobox" className="w-full justify-between">
+          <Button
+            type="button"
+            variant="outline"
+            role="combobox"
+            className="w-full justify-between"
+            disabled={loading}
+          >
             {selected
               ? `${selected.name}${selected.facility?.name ? ` — ${selected.facility.name}${selected.facility.code ? ` (${selected.facility.code})` : ""}` : ""}`
-              : "Search and select clinician"}
+              : loading
+                ? "Loading clinicians..."
+                : "Search and select clinician"}
+            {loading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
             <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
           </Button>
         </PopoverTrigger>
         <PopoverContent className="w-(--radix-popover-trigger-width) p-0" align="start">
           <Command shouldFilter={false}>
-            <CommandInput placeholder="Search name, phone or email..." value={search} onValueChange={setSearch} />
+            <CommandInput
+              placeholder="Search name, phone or email..."
+              value={search}
+              onValueChange={setSearch}
+              disabled={loading}
+            />
             <CommandList>
-              <CommandEmpty>No clinician found.</CommandEmpty>
+              <CommandEmpty>
+                {loading ? "Loading clinicians..." : "No clinician found."}
+              </CommandEmpty>
               <CommandGroup>
                 {filtered.map((clinician) => (
                   <CommandItem key={clinician.id} value={clinician.id} onSelect={() => { onChange(clinician.id); setOpen(false); }}>
@@ -2181,8 +2410,26 @@ function RecordTable({
                           Capture results
                         </Button>
                       )}
-                      {row.status === "completed" && canViewReports && (
+                      {row.status === "completed" && (
                         <>
+                          {canCaptureResults && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="cursor-pointer"
+                              onClick={() => onCaptureResults?.(row)}
+                              disabled={getActionLoading?.(row.id) === "results"}
+                            >
+                              {getActionLoading?.(row.id) === "results" ? (
+                                <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <FileText className="mr-1 h-3.5 w-3.5" />
+                              )}
+                              Edit results
+                            </Button>
+                          )}
+                          {canViewReports && (
+                            <>
                           <Button
                             size="sm"
                             variant="outline"
@@ -2223,6 +2470,8 @@ function RecordTable({
                               <><Mail className="mr-1 h-3.5 w-3.5" />Send</>
                             )}
                           </Button>
+                            </>
+                          )}
                         </>
                       )}
                       {row.status !== "completed" && !canCaptureResults && <Badge>Paid</Badge>}

@@ -257,6 +257,7 @@ export const orderItems = pgTable("order_items", {
   unitPrice: numeric("unit_price", { precision: 12, scale: 2 }).notNull(),
   lineTotal: numeric("line_total", { precision: 12, scale: 2 }).notNull(),
   sampleStatus: sampleStatus("sample_status").notNull().default("not_collected"),
+  resultComment: text("result_comment"),
   collectedAt: timestamp("collected_at"),
   receivedAt: timestamp("received_at"),
 });
@@ -281,6 +282,7 @@ export const payments = pgTable("payments", {
   receiptNumber: varchar("receipt_number", { length: 50 }).notNull().unique(),
   orderId: uuid("order_id").notNull().references(() => labOrders.id),
   amount: numeric("amount", { precision: 12, scale: 2 }).notNull(),
+  discountAmount: numeric("discount_amount", { precision: 12, scale: 2 }).notNull().default("0"),
   method: varchar("method", { length: 30 }).notNull(),
   reference: varchar("reference", { length: 100 }),
   receivedBy: text("received_by").notNull().references(() => users.id),
