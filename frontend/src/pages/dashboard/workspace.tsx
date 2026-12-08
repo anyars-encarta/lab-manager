@@ -718,7 +718,10 @@ export function LaboratoryWorkspace({ section }: Props) {
     });
   };
 
-  const recordPayment = async (reference?: string) => {
+  const recordPayment = async (
+    reference?: string,
+    settledChargeReference?: string,
+  ) => {
     if (!paymentOrder) return;
     const amount = Number(paymentAmount);
     const discountAmount = Number(paymentDiscount || "0");
@@ -767,20 +770,39 @@ export function LaboratoryWorkspace({ section }: Props) {
       if (!response.ok)
         throw new Error(payment?.error || "Unable to receive payment");
       const appliedReference = reference || paymentReference || "";
-      const settledStoredCharge = Boolean(
-        paystackReference &&
-        paymentMethod === "mobile_money" &&
-        paystackReference.orderId === paymentOrder.id &&
-        paystackReference.method === paymentMethod &&
-        paystackReference.reference === appliedReference &&
-        paystackReference.chargedAmountMinor === amountMinor,
-      );
-      if (settledStoredCharge) {
+      const settledReference = (settledChargeReference || "").trim();
+      const storageKey = "lab-manager:paystack-charge";
+      if (settledReference && paymentMethod === "mobile_money") {
         try {
-          window.localStorage.removeItem("lab-manager:paystack-charge");
+          const raw = window.localStorage.getItem(storageKey);
+          if (raw) {
+            const stored = JSON.parse(raw) as {
+              orderId?: string;
+              reference?: string;
+              method?: string;
+              chargedAmountMinor?: number;
+            };
+            const isMatchingStoredCharge =
+              stored?.orderId === paymentOrder.id &&
+              stored?.method === paymentMethod &&
+              stored?.reference === settledReference &&
+              Number(stored?.chargedAmountMinor) === amountMinor;
+            if (isMatchingStoredCharge) {
+              window.localStorage.removeItem(storageKey);
+            }
+          }
         } catch {
           // Keep the successful payment flow even if storage cleanup fails.
         }
+      }
+      if (
+        settledReference &&
+        paystackReference &&
+        paystackReference.orderId === paymentOrder.id &&
+        paystackReference.method === paymentMethod &&
+        paystackReference.reference === settledReference &&
+        paystackReference.chargedAmountMinor === amountMinor
+      ) {
         setPaystackReference(null);
       }
       toast.success("Payment received", {
@@ -835,7 +857,7 @@ export function LaboratoryWorkspace({ section }: Props) {
       paystackReference.method === paymentMethod &&
       paystackReference.chargedAmountMinor === amountMinor &&
       amountMinor + discountMinor <= outstandingMinor) {
-      await recordPayment(paystackReference.reference);
+      await recordPayment(paystackReference.reference, paystackReference.reference);
       return;
     }
     try {
@@ -896,7 +918,7 @@ export function LaboratoryWorkspace({ section }: Props) {
             // Keep in-memory charge recovery when persistent storage is unavailable.
           }
           setPaystackReference(retainedCharge);
-          void recordPayment(retainedReference);
+          void recordPayment(retainedReference, retainedReference);
         },
         onClose: () => toast.info("Paystack checkout closed"),
       });
