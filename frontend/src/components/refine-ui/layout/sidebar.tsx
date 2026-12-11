@@ -22,6 +22,7 @@ import {
 } from "@/components/ui/sidebar";
 import { cn } from "@/lib/utils";
 import {
+  useGetIdentity,
   useLink,
   useMenu,
   useLogout,
@@ -31,10 +32,18 @@ import {
 import { ChevronRight, ListIcon, LogOut } from "lucide-react";
 import React from "react";
 
+type Role = "admin" | "frontdesk" | "account" | "technician" | "doctor";
+
 export function Sidebar() {
   const { open } = useShadcnSidebar();
   const { menuItems, selectedKey } = useMenu();
   const { mutate: logout, isPending: isLoggingOut } = useLogout();
+  const { data: identity } = useGetIdentity<{ role?: Role }>();
+  const role = identity?.role;
+  const visibleMenuItems = React.useMemo(
+    () => filterMenuItems(menuItems, role),
+    [menuItems, role],
+  );
 
   return (
     <ShadcnSidebar collapsible="icon" className={cn("border-none")}>
@@ -57,7 +66,7 @@ export function Sidebar() {
           }
         )}
       >
-        {menuItems.map((item: TreeMenuItem) => (
+        {visibleMenuItems.map((item: TreeMenuItem) => (
           <SidebarItem
             key={item.key || item.name}
             item={item}
@@ -419,3 +428,35 @@ function SidebarButton({
 }
 
 Sidebar.displayName = "Sidebar";
+
+function canAccessResource(role: Role | undefined, resource: string) {
+  if (!role) return false;
+  if (role === "admin") return true;
+  if (resource === "dashboard") return true;
+  if (resource === "patients") return role === "frontdesk";
+  if (resource === "orders") return ["frontdesk", "account", "technician"].includes(role);
+  if (resource === "investigations") return ["frontdesk", "technician"].includes(role);
+  if (resource === "reports") return ["admin", "doctor", "account"].includes(role);
+  return false;
+}
+
+function filterMenuItems(menuItems: TreeMenuItem[], role: Role | undefined): TreeMenuItem[] {
+  const filtered: TreeMenuItem[] = [];
+  for (const item of menuItems) {
+    const children = item.children?.length ? filterMenuItems(item.children, role) : undefined;
+    if (item.meta?.group) {
+      if (children && children.length > 0) filtered.push({ ...item, children });
+      continue;
+    }
+    const resourceName = String(item.name || "");
+    const canAccessSelf = canAccessResource(role, resourceName);
+    if (children && children.length > 0) {
+      if (canAccessSelf || !item.route) {
+        filtered.push({ ...item, children });
+      }
+      continue;
+    }
+    if (canAccessSelf) filtered.push(item);
+  }
+  return filtered;
+}
