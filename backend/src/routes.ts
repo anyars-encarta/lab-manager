@@ -1,6 +1,6 @@
 import { Router, type Request, type Response } from "express";
 import { createHash } from "node:crypto";
-import { and, asc, desc, eq, gte, ilike, lt, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, ilike, inArray, lt, or, sql } from "drizzle-orm";
 import PDFDocument from "pdfkit";
 import { z } from "zod";
 import { auth } from "./auth.js";
@@ -21,6 +21,7 @@ import {
   payments,
   parameterReferenceRanges,
   resultEntries,
+  userBranches,
   users,
 } from "./db/schema.js";
 import { requireAuth, requireRole } from "./middleware.js";
@@ -33,6 +34,37 @@ const asyncRoute = (handler: (req: Request, res: Response) => Promise<unknown>) 
   (req: Request, res: Response, next: (error?: unknown) => void) => {
     Promise.resolve(handler(req, res)).catch(next);
   };
+
+type UserBranchSummary = {
+  id: string;
+  name: string;
+  code: string;
+};
+
+const listUserBranches = async (userIds: string[]) => {
+  if (userIds.length === 0) return new Map<string, UserBranchSummary[]>();
+  const rows = await db.select({
+    userId: userBranches.userId,
+    branchId: branches.id,
+    branchName: branches.name,
+    branchCode: branches.code,
+  })
+    .from(userBranches)
+    .innerJoin(branches, eq(userBranches.branchId, branches.id))
+    .where(inArray(userBranches.userId, userIds))
+    .orderBy(asc(branches.name), asc(branches.code));
+  const branchesByUserId = new Map<string, UserBranchSummary[]>();
+  for (const row of rows) {
+    const list = branchesByUserId.get(row.userId) || [];
+    list.push({
+      id: row.branchId,
+      name: row.branchName,
+      code: row.branchCode,
+    });
+    branchesByUserId.set(row.userId, list);
+  }
+  return branchesByUserId;
+};
 
 api.use(requireAuth);
 
@@ -423,7 +455,17 @@ const readLimitedImage = async (url: string, maxBytes = 5 * 1024 * 1024) => {
   return image;
 };
 
-api.get("/me", (req, res) => res.json({ user: req.appUser }));
+api.get("/me", asyncRoute(async (req, res) => {
+  const user = req.appUser;
+  if (!user) return res.status(401).json({ error: "Authentication required" });
+  const branchesByUserId = await listUserBranches([user.id]);
+  res.json({
+    user: {
+      ...user,
+      branches: branchesByUserId.get(user.id) || [],
+    },
+  });
+}));
 
 api.get("/sms/balance", asyncRoute(async (_req, res) => {
   const result = await getSmsBalance();
@@ -445,14 +487,22 @@ api.get("/users", requireRole("admin"), asyncRoute(async (_req, res) => {
     .from(users)
     .where(sql`lower(${users.email}) != 'admin@encarta.local'`)
     .orderBy(asc(users.name));
-  res.json(rows);
+  const branchesByUserId = await listUserBranches(rows.map((user) => user.id));
+  res.json(rows.map((user) => ({
+    ...user,
+    branches: branchesByUserId.get(user.id) || [],
+  })));
 }));
 
 api.get("/users/:id", requireRole("admin"), asyncRoute(async (req, res) => {
   const id = String(req.params.id);
   const user = await db.query.users.findFirst({ where: eq(users.id, id) });
   if (!user) return res.status(404).json({ error: "User not found" });
-  res.json(user);
+  const branchesByUserId = await listUserBranches([user.id]);
+  res.json({
+    ...user,
+    branches: branchesByUserId.get(user.id) || [],
+  });
 }));
 
 api.post("/users", requireRole("admin"), asyncRoute(async (req, res) => {
@@ -462,17 +512,46 @@ api.post("/users", requireRole("admin"), asyncRoute(async (req, res) => {
     password: z.string().min(8),
     role: z.enum(["admin", "frontdesk", "account", "technician", "doctor"]),
     image: z.string().nullable().optional(),
+    branchIds: z.array(z.uuid()).optional(),
   }).parse(req.body);
+  const branchIds = Array.from(new Set(body.branchIds || []));
+  if (body.role !== "admin" && branchIds.length === 0) {
+    return res.status(400).json({ error: "Non-admin users must be assigned to at least one branch" });
+  }
+  if (branchIds.length > 0) {
+    const existingBranches = await db.select({ id: branches.id })
+      .from(branches)
+      .where(inArray(branches.id, branchIds));
+    if (existingBranches.length !== branchIds.length) {
+      return res.status(400).json({ error: "One or more selected branches are invalid" });
+    }
+  }
 
   const created = await auth.api.signUpEmail({
     body: { name: body.name, email: body.email, password: body.password },
   });
   await db.update(users).set({ role: body.role, image: body.image || null }).where(eq(users.id, created.user.id));
+  if (branchIds.length > 0) {
+    await db.insert(userBranches).values(
+      branchIds.map((branchId) => ({
+        userId: created.user.id,
+        branchId,
+      })),
+    );
+  }
   const user = await db.query.users.findFirst({ where: eq(users.id, created.user.id) });
-  res.status(201).json(user);
+  if (!user) return res.status(500).json({ error: "Unable to load created user" });
+  const branchesByUserId = await listUserBranches([user.id]);
+  res.status(201).json({
+    ...user,
+    branches: branchesByUserId.get(user.id) || [],
+  });
 }));
 
 api.patch("/users/:id", requireRole("admin"), asyncRoute(async (req, res) => {
+  if (req.body && typeof req.body === "object" && "branchIds" in req.body) {
+    return res.status(400).json({ error: "Assigned branches cannot be changed after registration" });
+  }
   const body = z.object({
     name: z.string().min(2).optional(),
     email: z.email().optional(),
@@ -481,13 +560,28 @@ api.patch("/users/:id", requireRole("admin"), asyncRoute(async (req, res) => {
     active: z.boolean().optional(),
   }).parse(req.body);
   const id = String(req.params.id);
+  const existingUser = await db.query.users.findFirst({ where: eq(users.id, id) });
+  if (!existingUser) return res.status(404).json({ error: "User not found" });
+  const nextRole = body.role || existingUser.role;
+  if (nextRole !== "admin") {
+    const countRows = await db.select({ count: sql<number>`count(*)::int` })
+      .from(userBranches)
+      .where(eq(userBranches.userId, id));
+    if (Number(countRows[0]?.count || 0) === 0) {
+      return res.status(400).json({ error: "Non-admin users must have at least one assigned branch" });
+    }
+  }
   const values = {
     ...body,
     updatedAt: new Date(),
   };
   const [updated] = await db.update(users).set(values).where(eq(users.id, id)).returning();
   if (!updated) return res.status(404).json({ error: "User not found" });
-  res.json(updated);
+  const branchesByUserId = await listUserBranches([updated.id]);
+  res.json({
+    ...updated,
+    branches: branchesByUserId.get(updated.id) || [],
+  });
 }));
 
 api.patch("/users/me/profile", asyncRoute(async (req, res) => {

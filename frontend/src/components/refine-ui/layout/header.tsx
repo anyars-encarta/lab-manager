@@ -37,6 +37,7 @@ type HeaderIdentity = {
   email: string;
   role: "admin" | "frontdesk" | "account" | "technician" | "doctor";
   avatar?: string;
+  branches?: Array<{ id: string; name: string; code: string }>;
 };
 
 export const Header = () => {
@@ -266,6 +267,10 @@ const UserDropdown = ({ compact = false }: { compact?: boolean }) => {
     }
   };
 
+  const branchLabel = identity?.branches?.length
+    ? identity.branches.map((branch) => branch.name).join(", ")
+    : "No assigned branch";
+
   return (
     <>
       <DropdownMenu>
@@ -279,16 +284,18 @@ const UserDropdown = ({ compact = false }: { compact?: boolean }) => {
               <div className="hidden min-w-32 flex-col text-left sm:flex">
                 <span className="text-sm font-medium">{isLoading ? "Loading..." : identity?.name}</span>
                 <span className="text-xs text-muted-foreground">{identity?.role ? roleLabels[identity.role] : ""}</span>
+                <span className="text-xs text-muted-foreground">{branchLabel}</span>
               </div>
             )}
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-56">
-          {!compact && identity && (
+          {identity && (
             <div className="px-2 py-1.5">
               <p className="text-sm font-medium">{identity.name}</p>
               <p className="text-xs text-muted-foreground">{identity.email}</p>
               <p className="mt-1 text-xs font-medium text-blue-600">{roleLabels[identity.role]}</p>
+              <p className="mt-1 text-xs text-muted-foreground">{branchLabel}</p>
             </div>
           )}
           <DropdownMenuItem onClick={openEditor} className="cursor-pointer">

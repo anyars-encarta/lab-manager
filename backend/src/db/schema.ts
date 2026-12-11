@@ -133,6 +133,16 @@ export const branches = pgTable("branches", {
   index("branches_active_idx").on(table.active),
 ]);
 
+export const userBranches = pgTable("user_branches", {
+  userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  branchId: uuid("branch_id").notNull().references(() => branches.id, { onDelete: "cascade" }),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+}, (table) => [
+  uniqueIndex("user_branches_user_branch_uidx").on(table.userId, table.branchId),
+  index("user_branches_user_idx").on(table.userId),
+  index("user_branches_branch_idx").on(table.branchId),
+]);
+
 export const laboratoryProfiles = pgTable("laboratory_profiles", {
   id: uuid("id").primaryKey().defaultRandom(),
   name: varchar("name", { length: 200 }).notNull().default("Laboratory"),

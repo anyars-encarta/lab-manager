@@ -132,6 +132,7 @@ export function LaboratoryWorkspace({ section }: Props) {
   const [orderActionLoading, setOrderActionLoading] = useState<Record<string, "payment" | "results" | "print" | "download" | "send">>({});
   const [message, setMessage] = useState("");
   const [facilities, setFacilities] = useState<any[]>([]);
+  const [branches, setBranches] = useState<any[]>([]);
   const [investigations, setInvestigations] = useState<any[]>([]);
   const [patients, setPatients] = useState<any[]>([]);
   const [clinicians, setClinicians] = useState<any[]>([]);
@@ -141,6 +142,8 @@ export function LaboratoryWorkspace({ section }: Props) {
   const [loadError, setLoadError] = useState("");
   const [submissionError, setSubmissionError] = useState("");
   const [editingUser, setEditingUser] = useState<any>(null);
+  const [userRole, setUserRole] = useState<"admin" | "frontdesk" | "account" | "technician" | "doctor">("frontdesk");
+  const [userBranchIds, setUserBranchIds] = useState<string[]>([]);
   const [userImage, setUserImage] = useState("");
   const [uploadingUserImage, setUploadingUserImage] = useState(false);
   const userUploadSession = useRef(0);
@@ -249,6 +252,24 @@ export function LaboratoryWorkspace({ section }: Props) {
                 ? error.message
                 : "Unable to load lookup data",
             );
+        }
+        if (section === "users") {
+          try {
+            const branchResponse = await fetch(`${API_URL}/api/branches`, {
+              credentials: "include",
+            });
+            if (!branchResponse.ok) throw new Error("Unable to load branches");
+            const branchData = await branchResponse.json();
+            if (generation === requestGeneration.current) {
+              setBranches(Array.isArray(branchData) ? branchData : []);
+            }
+          } catch (error) {
+            if (generation === requestGeneration.current) {
+              setLoadError(
+                error instanceof Error ? error.message : "Unable to load branches",
+              );
+            }
+          }
         }
       }
       if (section === "orders") {
@@ -371,6 +392,8 @@ export function LaboratoryWorkspace({ section }: Props) {
     setLoadError("");
     setSubmissionError("");
     setEditingUser(null);
+    setUserRole("frontdesk");
+    setUserBranchIds([]);
     setUserImage("");
     setSearch("");
     void load();
@@ -551,6 +574,13 @@ export function LaboratoryWorkspace({ section }: Props) {
         if (!path) return;
         let payload: Record<string, unknown> = values;
         if (section === "users") {
+          const selectedBranchIds = String(values.branchIds || "")
+            .split(",")
+            .map((id) => id.trim())
+            .filter(Boolean);
+          if (!editingUser && values.role !== "admin" && selectedBranchIds.length === 0) {
+            throw new Error("Non-admin users must be assigned to at least one branch");
+          }
           payload = editingUser
             ? {
                 name: values.name,
@@ -564,6 +594,7 @@ export function LaboratoryWorkspace({ section }: Props) {
                 password: values.password,
                 role: values.role,
                 image: userImage || null,
+                branchIds: selectedBranchIds,
               };
         }
         if (section === "patients") {
@@ -1228,6 +1259,8 @@ export function LaboratoryWorkspace({ section }: Props) {
               if (!open) {
                 invalidateUserUploadSession();
                 setEditingUser(null);
+                setUserRole("frontdesk");
+                setUserBranchIds([]);
                 setUserImage("");
               }
             }}>
@@ -1235,6 +1268,8 @@ export function LaboratoryWorkspace({ section }: Props) {
                 <Button className="gap-2 cursor-pointer" onClick={() => {
                   invalidateUserUploadSession();
                   setEditingUser(null);
+                  setUserRole("frontdesk");
+                  setUserBranchIds([]);
                   setUserImage("");
                   if (section === "orders") setClinicianId("");
                   if (section === "claims") setClaimsMode("generate");
@@ -1341,7 +1376,17 @@ export function LaboratoryWorkspace({ section }: Props) {
                             required
                           />
                         )}
-                        <RoleField defaultValue={editingUser?.role} />
+                        <RoleField
+                          value={userRole}
+                          onValueChange={(value) => setUserRole(value)}
+                        />
+                        <BranchAssignmentField
+                          branches={branches}
+                          role={userRole}
+                          value={userBranchIds}
+                          onChange={setUserBranchIds}
+                          disabled={Boolean(editingUser)}
+                        />
                       </>
                     )}
                     {section === "facilities" && (
@@ -1567,6 +1612,8 @@ export function LaboratoryWorkspace({ section }: Props) {
                 onEditUser={(user) => {
                   invalidateUserUploadSession();
                   setEditingUser(user);
+                  setUserRole(user.role || "frontdesk");
+                  setUserBranchIds(Array.isArray(user.branches) ? user.branches.map((branch: { id: string }) => branch.id) : []);
                   setUserImage(user.image || "");
                   setDialogOpen(true);
                 }}
@@ -2110,11 +2157,17 @@ function FacilityField({ facilities }: { facilities: any[] }) {
   );
 }
 
-function RoleField({ defaultValue }: { defaultValue?: string }) {
+function RoleField({
+  value,
+  onValueChange,
+}: {
+  value: "admin" | "frontdesk" | "account" | "technician" | "doctor";
+  onValueChange: (value: "admin" | "frontdesk" | "account" | "technician" | "doctor") => void;
+}) {
   return (
     <div className="space-y-2">
       <Label>Role</Label>
-      <Select name="role" required defaultValue={defaultValue}>
+      <Select name="role" required value={value} onValueChange={(next) => onValueChange(next as "admin" | "frontdesk" | "account" | "technician" | "doctor")}>
         <SelectTrigger>
           <SelectValue placeholder="Select role" />
         </SelectTrigger>
@@ -2128,6 +2181,75 @@ function RoleField({ defaultValue }: { defaultValue?: string }) {
           )}
         </SelectContent>
       </Select>
+    </div>
+  );
+}
+
+function BranchAssignmentField({
+  branches,
+  role,
+  value,
+  onChange,
+  disabled,
+}: {
+  branches: Array<{ id: string; name: string; code?: string }>;
+  role: "admin" | "frontdesk" | "account" | "technician" | "doctor";
+  value: string[];
+  onChange: (value: string[]) => void;
+  disabled?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const selectedBranches = branches.filter((branch) => value.includes(branch.id));
+  const required = role !== "admin";
+  const title = selectedBranches.length
+    ? selectedBranches.map((branch) => branch.code || branch.name).join(", ")
+    : required ? "Select at least one branch" : "No branch assigned";
+
+  return (
+    <div className="space-y-2">
+      <Label>Assigned branches</Label>
+      <input type="hidden" name="branchIds" value={value.join(",")} required={required} />
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger asChild>
+          <Button type="button" variant="outline" role="combobox" className="w-full justify-between" disabled={disabled}>
+            <span className="truncate">{title}</span>
+            <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
+          </Button>
+        </PopoverTrigger>
+        <PopoverContent className="w-(--radix-popover-trigger-width) p-0" align="start">
+          <Command>
+            <CommandInput placeholder="Search branches..." />
+            <CommandList>
+              <CommandEmpty>No branch found.</CommandEmpty>
+              <CommandGroup>
+                {branches.map((branch) => {
+                  const checked = value.includes(branch.id);
+                  return (
+                    <CommandItem
+                      key={branch.id}
+                      value={`${branch.name} ${branch.code || ""}`}
+                      onSelect={() => {
+                        onChange(
+                          checked
+                            ? value.filter((id) => id !== branch.id)
+                            : [...value, branch.id],
+                        );
+                      }}
+                    >
+                      <Check className={`mr-2 h-4 w-4 ${checked ? "opacity-100" : "opacity-0"}`} />
+                      {branch.name}{branch.code ? ` — ${branch.code}` : ""}
+                    </CommandItem>
+                  );
+                })}
+              </CommandGroup>
+            </CommandList>
+          </Command>
+        </PopoverContent>
+      </Popover>
+      {disabled && <p className="text-xs text-muted-foreground">Assigned branches are fixed after registration.</p>}
+      {!disabled && required && value.length === 0 && (
+        <p className="text-xs text-muted-foreground">At least one branch is required for non-admin users.</p>
+      )}
     </div>
   );
 }
@@ -2283,7 +2405,7 @@ function RecordTable({
       "active",
     ],
     facilities: ["name", "code", "phone", "nhiaFacilityCode"],
-    users: ["name", "email", "role", "active"],
+    users: ["name", "email", "role", "branches", "active"],
     claims: [
       "claimId",
       "patientName",
@@ -2482,6 +2604,10 @@ function RecordTable({
                 ) : column === "patient" ? (
                   `${row.patient?.firstName || ""} ${row.patient?.lastName || ""}`.trim() ||
                   "—"
+                ) : column === "branches" && section === "users" ? (
+                  Array.isArray(row.branches) && row.branches.length > 0
+                    ? row.branches.map((branch: { code?: string; name?: string }) => branch.code || branch.name).join(", ")
+                    : "—"
                 ) : column === "active" ? (
                   <Badge variant={row[column] ? "default" : "secondary"}>
                     {row[column] ? "Active" : "Inactive"}
