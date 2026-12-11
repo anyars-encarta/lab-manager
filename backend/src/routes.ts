@@ -1828,13 +1828,13 @@ api.get("/orders/:id", asyncRoute(async (req, res) => {
   res.json({ ...order, patient, items: detailedItems });
 }));
 
-api.get("/payments/paystack/config", requireRole("admin", "account"), asyncRoute(async (_req, res) => {
+api.get("/payments/paystack/config", requireRole("admin", "account", "frontdesk"), asyncRoute(async (_req, res) => {
   res.json({
     publicKey: PAYSTACK_BUSINESS_PUBLIC_KEY,
   });
 }));
 
-api.post("/orders/:id/payments", requireRole("admin", "account"), asyncRoute(async (req, res) => {
+api.post("/orders/:id/payments", requireRole("admin", "account", "frontdesk"), asyncRoute(async (req, res) => {
   const body = z.object({
     amount: z.coerce.number().min(0),
     discountAmount: z.coerce.number().min(0).optional().default(0),

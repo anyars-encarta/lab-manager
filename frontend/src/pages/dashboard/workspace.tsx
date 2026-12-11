@@ -1637,7 +1637,7 @@ export function LaboratoryWorkspace({ section }: Props) {
               <RecordTable
                 section={section}
                 rows={filtered}
-                canReceivePayment={role === "admin" || role === "account"}
+                canReceivePayment={role === "admin" || role === "account" || role === "frontdesk"}
                 canCaptureResults={role === "admin" || role === "technician"}
                 canViewReports={role === "admin" || role === "frontdesk" || role === "account" || role === "technician" || role === "doctor"}
                 onReceivePayment={(order) => void openPayment(order)}
