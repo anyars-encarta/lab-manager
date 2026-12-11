@@ -32,10 +32,17 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Badge } from "@/components/ui/badge";
 import { Breadcrumb } from "@/components/refine-ui/layout/breadcrumb";
 import { Button } from "@/components/ui/button";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
 import { API_URL } from "@/providers/constants";
 
-type Identity = { name?: string; email: string; role: string };
+type Identity = {
+  name?: string;
+  email: string;
+  role: "admin" | "frontdesk" | "account" | "technician" | "doctor";
+  branches?: Array<{ id: string; name: string; code?: string }>;
+};
 type DashboardData = {
   kpis: {
     patients: number;
@@ -70,6 +77,8 @@ export function Dashboard() {
   const [dashboard, setDashboard] = useState<DashboardData | null>(null);
   const [dashboardLoaded, setDashboardLoaded] = useState(false);
   const [orders, setOrders] = useState<any[]>([]);
+  const [branches, setBranches] = useState<Array<{ id: string; name: string; code?: string }>>([]);
+  const [branchId, setBranchId] = useState("");
   const [ordersLoaded, setOrdersLoaded] = useState(false);
   const [summaryError, setSummaryError] = useState("");
   const [ordersError, setOrdersError] = useState("");
@@ -90,7 +99,9 @@ export function Dashboard() {
     setDashboardLoaded(false);
     setSummaryError("");
     try {
-      const response = await fetch(`${API_URL}/api/reports/dashboard`, { credentials: "include" });
+      const params = new URLSearchParams();
+      if (branchId) params.set("branchId", branchId);
+      const response = await fetch(`${API_URL}/api/reports/dashboard${params.toString() ? `?${params}` : ""}`, { credentials: "include" });
       if (!response.ok) throw new Error(`Dashboard request failed (${response.status})`);
       const data = await response.json();
       if (generation === dashboardGeneration.current) {
@@ -115,7 +126,9 @@ export function Dashboard() {
     setOrdersError("");
     setOrdersLoaded(false);
     try {
-      const response = await fetch(`${API_URL}/api/orders`, { credentials: "include" });
+      const params = new URLSearchParams({ page: "1", pageSize: "6" });
+      if (branchId) params.set("branchId", branchId);
+      const response = await fetch(`${API_URL}/api/orders?${params.toString()}`, { credentials: "include" });
       if (!response.ok) throw new Error(`Orders request failed (${response.status})`);
       const data = await response.json();
       const orderRows = Array.isArray(data) ? data : Array.isArray(data?.data) ? data.data : null;
@@ -134,6 +147,20 @@ export function Dashboard() {
   };
 
   useEffect(() => {
+    void fetch(`${API_URL}/api/branches`, { credentials: "include" })
+      .then((response) => response.ok ? response.json() : [])
+      .then((rows) => setBranches(Array.isArray(rows) ? rows : []))
+      .catch(() => setBranches([]));
+  }, []);
+
+  useEffect(() => {
+    if (identity?.role !== "admin" && branches.length > 0 && !branchId) {
+      setBranchId(branches[0].id);
+    }
+  }, [identity?.role, branches, branchId]);
+
+  useEffect(() => {
+    if (identity?.role !== "admin" && !branchId) return;
     void loadSummary();
     void loadOrders();
     const loadSmsBalance = async () => {
@@ -149,7 +176,7 @@ export function Dashboard() {
       }
     };
     void loadSmsBalance();
-  }, []);
+  }, [branchId, identity?.role]);
 
   const cards = [
     { title: "Registered patients", value: dashboard?.kpis?.patients ?? "—", detail: "All registered patients", icon: Users, color: "text-sky-600", bg: "bg-sky-50 dark:bg-sky-950/30" },
@@ -182,6 +209,22 @@ export function Dashboard() {
         <p className="text-sm font-medium text-blue-600">Laboratory overview</p>
         <h1 className="mt-1 text-3xl font-semibold tracking-tight">{greeting}, {identity?.name || "Team"}</h1>
         <p className="mt-1 text-sm text-muted-foreground">Here is what is happening across the laboratory today.</p>
+        {identity?.role === "admin" && (
+          <div className="mt-4 max-w-xs space-y-2">
+            <Label>Branch filter</Label>
+            <Select value={branchId || "all"} onValueChange={(value) => setBranchId(value === "all" ? "" : value)}>
+              <SelectTrigger><SelectValue placeholder="All branches" /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All branches</SelectItem>
+                {branches.map((branch) => (
+                  <SelectItem key={branch.id} value={branch.id}>
+                    {branch.name}{branch.code ? ` — ${branch.code}` : ""}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        )}
       </section>
 
       <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">

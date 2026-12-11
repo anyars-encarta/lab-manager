@@ -8,6 +8,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { toast } from "sonner";
+import { useGetIdentity } from "@refinedev/core";
 
 import { API_URL } from "@/providers/constants";
 
@@ -40,14 +41,17 @@ const formatValue = (key: string, value: unknown) => {
 };
 
 export function ReportsPage() {
+  const { data: identity } = useGetIdentity<{ role?: "admin" | "frontdesk" | "account" | "technician" | "doctor" }>();
   const [reportType, setReportType] = useState("orders");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
+  const [branchId, setBranchId] = useState("");
   const [facilityId, setFacilityId] = useState("");
   const [status, setStatus] = useState("");
   const [paymentStatus, setPaymentStatus] = useState("");
   const [search, setSearch] = useState("");
   const [facilities, setFacilities] = useState<{ id: string; name: string }[]>([]);
+  const [branches, setBranches] = useState<{ id: string; name: string; code?: string }[]>([]);
   const [data, setData] = useState<ReportData>({ rows: [] });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -58,18 +62,28 @@ export function ReportsPage() {
       .then((response) => response.ok ? response.json() : [])
       .then((rows) => setFacilities(Array.isArray(rows) ? rows : []))
       .catch(() => setFacilities([]));
+    fetch(`${API_URL}/api/branches`, { credentials: "include" })
+      .then((response) => response.ok ? response.json() : [])
+      .then((rows) => setBranches(Array.isArray(rows) ? rows : []))
+      .catch(() => setBranches([]));
   }, []);
+  useEffect(() => {
+    if (identity?.role !== "admin" && branches.length > 0 && !branchId) {
+      setBranchId(branches[0].id);
+    }
+  }, [identity?.role, branches, branchId]);
 
   const params = useMemo(() => {
     const values = new URLSearchParams({ type: reportType });
     if (from) values.set("from", from);
     if (to) values.set("to", to);
+    if (branchId) values.set("branchId", branchId);
     if (facilityId) values.set("facilityId", facilityId);
     if (reportType === "orders" && status) values.set("status", status);
     if (reportType === "orders" && paymentStatus) values.set("paymentStatus", paymentStatus);
     if (search.trim()) values.set("search", search.trim());
     return values;
-  }, [reportType, from, to, facilityId, status, paymentStatus, search]);
+  }, [reportType, from, to, branchId, facilityId, status, paymentStatus, search]);
 
   const generate = async () => {
     const generation = ++reportRequestGeneration.current;
@@ -91,8 +105,9 @@ export function ReportsPage() {
   };
 
   useEffect(() => {
+    if (identity?.role !== "admin" && !branchId) return;
     void generate();
-  }, [reportType]);
+  }, [reportType, identity?.role, branchId]);
 
   const exportReport = async (format: "pdf" | "excel", download = true) => {
     const exportParams = new URLSearchParams(params);
@@ -151,6 +166,19 @@ export function ReportsPage() {
               <SelectTrigger className="w-full min-w-0"><SelectValue /></SelectTrigger>
               <SelectContent>
                 {reportTypes.map((type) => <SelectItem key={type.value} value={type.value}>{type.label}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="min-w-0 space-y-2">
+            <Label>Branch</Label>
+            <Select
+              value={identity?.role === "admin" ? (branchId || "all") : (branchId || branches[0]?.id || "")}
+              onValueChange={(value) => setBranchId(value === "all" ? "" : value)}
+            >
+              <SelectTrigger className="w-full min-w-0"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                {identity?.role === "admin" && <SelectItem value="all">All branches</SelectItem>}
+                {branches.map((branch) => <SelectItem key={branch.id} value={branch.id}>{branch.name}{branch.code ? ` — ${branch.code}` : ""}</SelectItem>)}
               </SelectContent>
             </Select>
           </div>

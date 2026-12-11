@@ -106,6 +106,7 @@ const titles = {
 export function LaboratoryWorkspace({ section }: Props) {
   const { data: identity } = useGetIdentity<{
     role?: "admin" | "frontdesk" | "account" | "technician" | "doctor";
+    branches?: Array<{ id: string; name: string; code?: string }>;
   }>();
   const role = identity?.role;
   const canCreate =
@@ -133,6 +134,8 @@ export function LaboratoryWorkspace({ section }: Props) {
   const [message, setMessage] = useState("");
   const [facilities, setFacilities] = useState<any[]>([]);
   const [branches, setBranches] = useState<any[]>([]);
+  const [activityBranchId, setActivityBranchId] = useState("");
+  const [reportBranchId, setReportBranchId] = useState("");
   const [investigations, setInvestigations] = useState<any[]>([]);
   const [patients, setPatients] = useState<any[]>([]);
   const [clinicians, setClinicians] = useState<any[]>([]);
@@ -253,7 +256,7 @@ export function LaboratoryWorkspace({ section }: Props) {
                 : "Unable to load lookup data",
             );
         }
-        if (section === "users") {
+        if (["users", "orders", "reports", "patients"].includes(section)) {
           try {
             const branchResponse = await fetch(`${API_URL}/api/branches`, {
               credentials: "include",
@@ -394,6 +397,8 @@ export function LaboratoryWorkspace({ section }: Props) {
     setEditingUser(null);
     setUserRole("frontdesk");
     setUserBranchIds([]);
+    setActivityBranchId("");
+    setReportBranchId("");
     setUserImage("");
     setSearch("");
     void load();
@@ -478,8 +483,12 @@ export function LaboratoryWorkspace({ section }: Props) {
     let reportGeneration: number | null = null;
     try {
       if (section === "orders") {
+        if (!activityBranchId) {
+          throw new Error("Select a branch");
+        }
         const selected = String(values.investigationIds).split(",");
         const payload = {
+          branchId: activityBranchId,
           facilityId: values.facilityId,
           patientId: values.patientId,
           clinicianId,
@@ -504,8 +513,9 @@ export function LaboratoryWorkspace({ section }: Props) {
         reportGeneration = ++requestGeneration.current;
         setLoading(true);
         setLoadError("");
+        const branchQuery = reportBranchId ? `&branchId=${encodeURIComponent(reportBranchId)}` : "";
         const response = await fetch(
-          `${API_URL}/api/reports/summary?from=${values.from}&to=${values.to}`,
+          `${API_URL}/api/reports/summary?from=${values.from}&to=${values.to}${branchQuery}`,
           { credentials: "include" },
         );
         if (!response.ok) throw new Error("Unable to generate report");
@@ -599,8 +609,12 @@ export function LaboratoryWorkspace({ section }: Props) {
               };
         }
         if (section === "patients") {
+          if (!activityBranchId) {
+            throw new Error("Select a branch");
+          }
           payload = {
             ...values,
+            branchId: activityBranchId,
             dateOfBirth: values.dateOfBirth
               ? new Date(`${values.dateOfBirth}T00:00:00Z`).toISOString()
               : undefined,
@@ -1264,6 +1278,8 @@ export function LaboratoryWorkspace({ section }: Props) {
                 setEditingUser(null);
                 setUserRole("frontdesk");
                 setUserBranchIds([]);
+                setActivityBranchId("");
+                setReportBranchId("");
                 setUserImage("");
               }
             }}>
@@ -1273,6 +1289,8 @@ export function LaboratoryWorkspace({ section }: Props) {
                   setEditingUser(null);
                   setUserRole("frontdesk");
                   setUserBranchIds([]);
+                  setActivityBranchId("");
+                  setReportBranchId("");
                   setUserImage("");
                   if (section === "orders") setClinicianId("");
                   if (section === "claims") setClaimsMode("generate");
@@ -1326,6 +1344,12 @@ export function LaboratoryWorkspace({ section }: Props) {
                   <div className="grid gap-4 py-5">
                     {section === "patients" && (
                       <>
+                        <BranchScopeField
+                          branches={role === "admin" ? branches : (identity?.branches || branches)}
+                          value={activityBranchId}
+                          onChange={setActivityBranchId}
+                          required
+                        />
                         <FacilityField facilities={facilities} />
                         <div className="grid grid-cols-2 gap-3">
                           <Field name="firstName" label="First name" required />
@@ -1437,6 +1461,12 @@ export function LaboratoryWorkspace({ section }: Props) {
                     )}
                     {section === "orders" && (
                       <>
+                        <BranchScopeField
+                          branches={role === "admin" ? branches : (identity?.branches || branches)}
+                          value={activityBranchId}
+                          onChange={setActivityBranchId}
+                          required
+                        />
                         <FacilityField facilities={facilities} />
                         <PatientField patients={patients} />
                         <WorkspaceClinicianSelect
@@ -1451,6 +1481,12 @@ export function LaboratoryWorkspace({ section }: Props) {
                     )}
                     {section === "reports" && (
                       <>
+                        <BranchScopeField
+                          branches={role === "admin" ? branches : (identity?.branches || branches)}
+                          value={reportBranchId}
+                          onChange={setReportBranchId}
+                          allowAll={role === "admin"}
+                        />
                         <FacilityField facilities={facilities} />
                         <div className="grid grid-cols-2 gap-3">
                           <Field
@@ -2289,6 +2325,68 @@ function PatientField({ patients }: { patients: any[] }) {
                   >
                     <Check className={`mr-2 h-4 w-4 ${value === patient.id ? "opacity-100" : "opacity-0"}`} />
                     {patient.firstName} {patient.lastName} — {patient.patientNumber}
+                  </CommandItem>
+                ))}
+              </CommandGroup>
+            </CommandList>
+          </Command>
+        </PopoverContent>
+      </Popover>
+    </div>
+  );
+}
+
+function BranchScopeField({
+  branches,
+  value,
+  onChange,
+  required = false,
+  allowAll = false,
+}: {
+  branches: Array<{ id: string; name: string; code?: string }>;
+  value: string;
+  onChange: (value: string) => void;
+  required?: boolean;
+  allowAll?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const selected = branches.find((branch) => branch.id === value);
+  const options = allowAll
+    ? [{ id: "", name: "All branches", code: "" }, ...branches]
+    : branches;
+  const selectedLabel = selected
+    ? `${selected.name}${selected.code ? ` — ${selected.code}` : ""}`
+    : allowAll
+      ? "All branches"
+      : "Select branch";
+  return (
+    <div className="space-y-2">
+      <Label>Branch</Label>
+      {required && <input type="hidden" name="branchId" value={value} required />}
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger asChild>
+          <Button type="button" variant="outline" role="combobox" className="w-full justify-between">
+            {selectedLabel}
+            <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
+          </Button>
+        </PopoverTrigger>
+        <PopoverContent className="w-(--radix-popover-trigger-width) p-0" align="start">
+          <Command>
+            <CommandInput placeholder="Search branches..." />
+            <CommandList>
+              <CommandEmpty>No branch found.</CommandEmpty>
+              <CommandGroup>
+                {options.map((branch) => (
+                  <CommandItem
+                    key={branch.id || "all"}
+                    value={`${branch.name} ${branch.code || ""}`}
+                    onSelect={() => {
+                      onChange(branch.id);
+                      setOpen(false);
+                    }}
+                  >
+                    <Check className={`mr-2 h-4 w-4 ${value === branch.id ? "opacity-100" : "opacity-0"}`} />
+                    {branch.name}{branch.code ? ` — ${branch.code}` : ""}
                   </CommandItem>
                 ))}
               </CommandGroup>
