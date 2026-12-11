@@ -62,6 +62,14 @@ type DashboardData = {
   statusBreakdown: { status: string; value: number }[];
   paymentBreakdown: { method: string; amount: number }[];
   topInvestigations: { name: string; requests: number }[];
+  branchPerformance: {
+    branchId: string;
+    branchName: string;
+    orders: number;
+    billed: number;
+    collected: number;
+    outstanding: number;
+  }[];
 };
 
 function getTimeBasedGreeting(date = new Date()) {
@@ -299,7 +307,7 @@ export function Dashboard() {
         </Card>
       </section>
 
-      <section className="grid gap-4 lg:grid-cols-2">
+      <section className={`grid gap-4 ${identity?.role === "admin" ? "lg:grid-cols-3" : "lg:grid-cols-2"}`}>
         <Card>
           <CardHeader>
             <CardTitle className="text-base">Top investigations</CardTitle>
@@ -347,6 +355,34 @@ export function Dashboard() {
             )}
           </CardContent>
         </Card>
+
+        {identity?.role === "admin" && (
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Branch performance</CardTitle>
+              <CardDescription>Billed vs collected across branches (last 30 days)</CardDescription>
+            </CardHeader>
+            <CardContent className="h-75">
+              {!dashboardLoaded ? (
+                <div className="grid h-full place-items-center text-sm text-muted-foreground">Loading chart...</div>
+              ) : dashboard?.branchPerformance.length ? (
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={dashboard.branchPerformance} margin={{ left: 8, right: 12 }}>
+                    <CartesianGrid strokeDasharray="3 3" />
+                    <XAxis dataKey="branchName" tick={{ fontSize: 10 }} interval={0} angle={-20} textAnchor="end" height={56} />
+                    <YAxis tick={{ fontSize: 11 }} />
+                    <Tooltip formatter={(value: number | string, name: string) => [`GH₵ ${Number(value).toLocaleString()}`, name]} />
+                    <Legend />
+                    <Bar dataKey="billed" name="Billed" fill="#2563eb" radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="collected" name="Collected" fill="#10b981" radius={[4, 4, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              ) : (
+                <div className="grid h-full place-items-center text-sm text-muted-foreground">No branch performance data</div>
+              )}
+            </CardContent>
+          </Card>
+        )}
       </section>
 
       {(summaryError || ordersError) && (

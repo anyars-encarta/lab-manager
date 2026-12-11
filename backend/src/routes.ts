@@ -2715,6 +2715,7 @@ api.get("/reports/dashboard", requireRole("admin", "doctor", "account", "frontde
     amount: payments.amount,
     method: payments.method,
     receivedAt: payments.receivedAt,
+    branchId: labOrders.branchId,
   }).from(payments)
     .innerJoin(labOrders, eq(payments.orderId, labOrders.id))
     .where(and(gte(payments.receivedAt, periodStart), orderScopeWhere)));
@@ -2772,6 +2773,70 @@ api.get("/reports/dashboard", requireRole("admin", "doctor", "account", "frontde
     .sort((a, b) => b.requests - a.requests)
     .slice(0, 8);
 
+  const branchPerformance = req.appUser?.role === "admin"
+    ? await (async () => {
+      const branchIds = [...new Set(
+        [
+          ...orderRows.map((order) => order.branchId).filter((value): value is string => Boolean(value)),
+          ...filteredRecentPayments.map((payment) => payment.branchId).filter((value): value is string => Boolean(value)),
+        ],
+      )];
+      const branchRows = branchIds.length
+        ? await db.select({
+          id: branches.id,
+          name: branches.name,
+          code: branches.code,
+        }).from(branches).where(inArray(branches.id, branchIds))
+        : [];
+      const branchNameById = new Map(
+        branchRows.map((branch) => [
+          branch.id,
+          `${branch.name}${branch.code ? ` — ${branch.code}` : ""}`,
+        ]),
+      );
+      const map = new Map<string, {
+        branchId: string;
+        branchName: string;
+        orders: number;
+        billed: number;
+        collected: number;
+        outstanding: number;
+      }>();
+      const ensureBucket = (branchKey: string, branchName: string) => {
+        if (!map.has(branchKey)) {
+          map.set(branchKey, {
+            branchId: branchKey,
+            branchName,
+            orders: 0,
+            billed: 0,
+            collected: 0,
+            outstanding: 0,
+          });
+        }
+        return map.get(branchKey)!;
+      };
+
+      for (const order of orderRows) {
+        const key = order.branchId || "unassigned";
+        const name = order.branchId ? (branchNameById.get(order.branchId) || "Unknown branch") : "Unassigned";
+        const bucket = ensureBucket(key, name);
+        bucket.orders += 1;
+        bucket.billed += numberValue(order.totalAmount);
+        bucket.outstanding += Math.max(0, numberValue(order.totalAmount) - numberValue(order.paidAmount));
+      }
+      for (const payment of filteredRecentPayments) {
+        const key = payment.branchId || "unassigned";
+        const name = payment.branchId ? (branchNameById.get(payment.branchId) || "Unknown branch") : "Unassigned";
+        const bucket = ensureBucket(key, name);
+        bucket.collected += numberValue(payment.amount);
+      }
+
+      return Array.from(map.values())
+        .sort((a, b) => b.billed - a.billed)
+        .slice(0, 10);
+    })()
+    : [];
+
   const totalBilled = orderRows.reduce((sum, order) => sum + numberValue(order.totalAmount), 0);
   const paymentTotal = filteredRecentPayments.reduce((sum, payment) => sum + numberValue(payment.amount), 0);
   const totalCollected = paymentTotal;
@@ -2801,6 +2866,7 @@ api.get("/reports/dashboard", requireRole("admin", "doctor", "account", "frontde
     statusBreakdown: statusCounts,
     paymentBreakdown,
     topInvestigations,
+    branchPerformance,
   });
 }));
 
