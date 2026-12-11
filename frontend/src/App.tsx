@@ -8,6 +8,7 @@ import routerProvider, {
 import { BrowserRouter, Outlet, Route, Routes } from "react-router";
 import {
   BarChart3,
+  Building,
   Building2,
   ClipboardList,
   FlaskConical,
@@ -35,6 +36,7 @@ import HostingRenewal from "./pages/hosting-renewal/hosting";
 import HostingCriticalInfoModal from "./components/HostingCriticalInfoModal";
 import { InvestigationsPage } from "./pages/investigations/investigations";
 import { ReportsPage } from "./pages/reports/reports";
+import { BranchesPage } from "./pages/branches/branches";
 import { Login } from "./pages/login";
 import { authProvider } from "./providers/auth";
 import { API_URL } from "./providers/constants";
@@ -58,7 +60,7 @@ function ResourceGuard({
   resource,
   section,
 }: {
-  resource: "patients" | "orders" | "investigations" | "facilities" | "clinicians" | "laboratory-profile" | "users" | "reports" | "claims";
+  resource: "patients" | "orders" | "investigations" | "facilities" | "branches" | "clinicians" | "laboratory-profile" | "users" | "reports" | "claims";
   section: "patients" | "orders" | "investigations" | "facilities" | "users" | "reports" | "claims";
 }) {
   const { data: identity } = useGetIdentity<RouteIdentity>();
@@ -74,6 +76,9 @@ function ResourceGuard({
   }
   if (allowed && resource === "facilities") {
     return <ReferringFacilitiesPage />;
+  }
+  if (allowed && resource === "branches") {
+    return <BranchesPage />;
   }
   if (allowed && resource === "clinicians") {
     return <CliniciansPage />;
@@ -108,6 +113,7 @@ const accessControlProvider: AccessControlProvider = {
       if (resource === "investigations" && action === "list") return { can: ["frontdesk", "technician"].includes(role) };
       if (resource === "reports" && action === "list") return { can: ["admin", "doctor", "account"].includes(role) };
       if (resource === "clinicians") return { can: role === "admin" };
+      if (resource === "branches") return { can: role === "admin" };
       if (resource === "claims") return { can: false };
       if (resource === "laboratory-profile") return { can: false };
       if (resource === "facilities" || resource === "users") return { can: false };
@@ -158,6 +164,7 @@ function App() {
                 { name: "orders", list: "/orders", meta: { label: "Lab Orders", icon: <ClipboardList /> } },
                 { name: "investigations", list: "/investigations", meta: { label: "Investigations", icon: <Microscope /> } },
                 { name: "facilities", list: "/facilities", meta: { label: "Referring Facilities", icon: <Building2 /> } },
+                { name: "branches", list: "/branches", meta: { label: "Branches", icon: <Building /> } },
                 { name: "clinicians", list: "/clinicians", meta: { label: "Clinicians", icon: <Stethoscope /> } },
                 { name: "laboratory-profile", list: "/laboratory-profile", meta: { label: "Laboratory Profile", icon: <Building2 /> } },
                 { name: "users", list: "/users", meta: { label: "User Management", icon: <UserCog />, canDelete: false } },
@@ -191,6 +198,7 @@ function App() {
                   <Route path="/orders" element={<ResourceGuard resource="orders" section="orders" />} />
                   <Route path="/investigations" element={<ResourceGuard resource="investigations" section="investigations" />} />
                   <Route path="/facilities" element={<ResourceGuard resource="facilities" section="facilities" />} />
+                  <Route path="/branches" element={<ResourceGuard resource="branches" section="facilities" />} />
                   <Route path="/clinicians" element={<CliniciansPage />} />
                   <Route path="/laboratory-profile" element={<ResourceGuard resource="laboratory-profile" section="facilities" />} />
                   <Route path="/users" element={<ResourceGuard resource="users" section="users" />} />

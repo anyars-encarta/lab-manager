@@ -4,6 +4,7 @@ import { API_URL } from "./constants";
 const resourcePaths: Record<string, string> = {
   users: "/api/users",
   facilities: "/api/facilities",
+  branches: "/api/branches",
   investigations: "/api/investigations",
   patients: "/api/patients",
   orders: "/api/orders",

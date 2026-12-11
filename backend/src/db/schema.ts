@@ -117,6 +117,22 @@ export const facilities = pgTable("facilities", {
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
 
+export const branches = pgTable("branches", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  name: varchar("name", { length: 200 }).notNull(),
+  code: varchar("code", { length: 50 }).notNull(),
+  address: text("address"),
+  phone: varchar("phone", { length: 30 }),
+  email: varchar("email", { length: 200 }),
+  active: boolean("active").notNull().default(true),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+}, (table) => [
+  uniqueIndex("branches_code_uidx").on(table.code),
+  index("branches_name_idx").on(table.name),
+  index("branches_active_idx").on(table.active),
+]);
+
 export const laboratoryProfiles = pgTable("laboratory_profiles", {
   id: uuid("id").primaryKey().defaultRandom(),
   name: varchar("name", { length: 200 }).notNull().default("Laboratory"),

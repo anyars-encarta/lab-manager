@@ -6,6 +6,7 @@ import { z } from "zod";
 import { auth } from "./auth.js";
 import { db } from "./db/index.js";
 import {
+  branches,
   clinicians,
   facilities,
   hostingRenewal,
@@ -677,6 +678,100 @@ api.patch("/facilities/:id", requireRole("admin"), asyncRoute(async (req, res) =
   const [updated] = await db.update(facilities).set(body).where(eq(facilities.id, id)).returning();
   if (!updated) return res.status(404).json({ error: "Facility not found" });
   res.json(updated);
+}));
+
+api.get("/branches", asyncRoute(async (req, res) => {
+  const search = typeof req.query.search === "string" ? req.query.search.trim() : "";
+  const hasPagination = req.query.page !== undefined || req.query.pageSize !== undefined || req.query.search !== undefined;
+  if (!hasPagination) {
+    res.json(await db.select().from(branches).orderBy(asc(branches.name)));
+    return;
+  }
+  const page = Math.max(1, Number(req.query.page || 1) || 1);
+  const pageSize = Math.min(100, Math.max(1, Number(req.query.pageSize || 20) || 20));
+  const offset = (page - 1) * pageSize;
+  const where = search
+    ? or(
+        ilike(branches.name, `%${search}%`),
+        ilike(branches.code, `%${search}%`),
+        ilike(branches.phone, `%${search}%`),
+        ilike(branches.email, `%${search}%`),
+      )
+    : undefined;
+  const [rows, countRows] = await Promise.all([
+    db.select().from(branches).where(where).orderBy(asc(branches.name)).limit(pageSize).offset(offset),
+    db.select({ count: sql<number>`count(*)::int` }).from(branches).where(where),
+  ]);
+  res.json({ data: rows, page, pageSize, total: Number(countRows[0]?.count || 0) });
+}));
+
+api.get("/branches/:id", asyncRoute(async (req, res) => {
+  const branch = await db.query.branches.findFirst({ where: eq(branches.id, String(req.params.id)) });
+  if (!branch) return res.status(404).json({ error: "Branch not found" });
+  res.json(branch);
+}));
+
+api.post("/branches", requireRole("admin"), asyncRoute(async (req, res) => {
+  const body = z.object({
+    name: z.string().trim().min(2),
+    code: z.string().trim().min(1).max(50),
+    address: z.union([z.string().trim(), z.literal("")]).optional(),
+    phone: z.union([z.string().trim().max(30), z.literal("")]).optional(),
+    email: z.union([z.email(), z.literal("")]).optional(),
+    active: z.boolean().optional(),
+  }).parse(req.body);
+  try {
+    const [created] = await db.insert(branches).values({
+      name: body.name,
+      code: body.code,
+      address: body.address || null,
+      phone: body.phone || null,
+      email: body.email || null,
+      active: body.active ?? true,
+    }).returning();
+    res.status(201).json(created);
+  } catch (error) {
+    const code = (error as { code?: string }).code;
+    if (code === "23505") {
+      return res.status(409).json({ error: "Branch code already exists" });
+    }
+    throw error;
+  }
+}));
+
+api.patch("/branches/:id", requireRole("admin"), asyncRoute(async (req, res) => {
+  const body = z.object({
+    name: z.string().trim().min(2).optional(),
+    code: z.string().trim().min(1).max(50).optional(),
+    address: z.union([z.string().trim(), z.literal("")]).nullable().optional(),
+    phone: z.union([z.string().trim().max(30), z.literal("")]).nullable().optional(),
+    email: z.union([z.email(), z.literal("")]).nullable().optional(),
+    active: z.boolean().optional(),
+  }).parse(req.body);
+  const values = {
+    ...body,
+    address: body.address === "" ? null : body.address,
+    phone: body.phone === "" ? null : body.phone,
+    email: body.email === "" ? null : body.email,
+    updatedAt: new Date(),
+  };
+  try {
+    const [updated] = await db.update(branches).set(values).where(eq(branches.id, String(req.params.id))).returning();
+    if (!updated) return res.status(404).json({ error: "Branch not found" });
+    res.json(updated);
+  } catch (error) {
+    const code = (error as { code?: string }).code;
+    if (code === "23505") {
+      return res.status(409).json({ error: "Branch code already exists" });
+    }
+    throw error;
+  }
+}));
+
+api.delete("/branches/:id", requireRole("admin"), asyncRoute(async (req, res) => {
+  const [deleted] = await db.delete(branches).where(eq(branches.id, String(req.params.id))).returning();
+  if (!deleted) return res.status(404).json({ error: "Branch not found" });
+  res.status(204).send();
 }));
 
 api.get("/clinicians", asyncRoute(async (req, res) => {
