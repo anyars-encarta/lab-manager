@@ -82,6 +82,8 @@ export const Login = () => {
                 {isPending ? "Signing in..." : "Sign in"}
               </Button>
             </form>
+
+          <p className="text-sm text-center mt-4">Need help? Contact +233 24 211 9972 / +233 20 259 4960 or <a href="mailto:anyarsencarta@gmail.com" className="text-blue-600 underline">email our support team</a> for assistance.</p>
           </CardContent>
         </Card>
       </div>
