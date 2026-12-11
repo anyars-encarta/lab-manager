@@ -549,33 +549,60 @@ api.post("/users", requireRole("admin"), asyncRoute(async (req, res) => {
 }));
 
 api.patch("/users/:id", requireRole("admin"), asyncRoute(async (req, res) => {
-  if (req.body && typeof req.body === "object" && "branchIds" in req.body) {
-    return res.status(400).json({ error: "Assigned branches cannot be changed after registration" });
-  }
   const body = z.object({
     name: z.string().min(2).optional(),
     email: z.email().optional(),
     image: z.string().nullable().optional(),
     role: z.enum(["admin", "frontdesk", "account", "technician", "doctor"]).optional(),
     active: z.boolean().optional(),
+    branchIds: z.array(z.uuid()).optional(),
   }).parse(req.body);
   const id = String(req.params.id);
   const existingUser = await db.query.users.findFirst({ where: eq(users.id, id) });
   if (!existingUser) return res.status(404).json({ error: "User not found" });
   const nextRole = body.role || existingUser.role;
+  const branchIds = body.branchIds ? Array.from(new Set(body.branchIds)) : undefined;
   if (nextRole !== "admin") {
-    const countRows = await db.select({ count: sql<number>`count(*)::int` })
-      .from(userBranches)
-      .where(eq(userBranches.userId, id));
-    if (Number(countRows[0]?.count || 0) === 0) {
-      return res.status(400).json({ error: "Non-admin users must have at least one assigned branch" });
+    if (branchIds && branchIds.length === 0) {
+      return res.status(400).json({ error: "Non-admin users must be assigned to at least one branch" });
+    }
+    if (!branchIds) {
+      const countRows = await db.select({ count: sql<number>`count(*)::int` })
+        .from(userBranches)
+        .where(eq(userBranches.userId, id));
+      if (Number(countRows[0]?.count || 0) === 0) {
+        return res.status(400).json({ error: "Non-admin users must have at least one assigned branch" });
+      }
     }
   }
+  if (branchIds && branchIds.length > 0) {
+    const existingBranches = await db.select({ id: branches.id })
+      .from(branches)
+      .where(inArray(branches.id, branchIds));
+    if (existingBranches.length !== branchIds.length) {
+      return res.status(400).json({ error: "One or more selected branches are invalid" });
+    }
+  }
+  const { branchIds: _branchIds, ...profileValues } = body;
   const values = {
-    ...body,
+    ...profileValues,
     updatedAt: new Date(),
   };
-  const [updated] = await db.update(users).set(values).where(eq(users.id, id)).returning();
+  const [updated] = await db.transaction(async (tx) => {
+    const result = await tx.update(users).set(values).where(eq(users.id, id)).returning();
+    if (branchIds) {
+      await tx.delete(userBranches).where(eq(userBranches.userId, id));
+      if (branchIds.length > 0) {
+        await tx.insert(userBranches).values(
+          branchIds.map((branchId) => ({
+            userId: id,
+            branchId,
+          })),
+        );
+      }
+    }
+    return result;
+  });
   if (!updated) return res.status(404).json({ error: "User not found" });
   const branchesByUserId = await listUserBranches([updated.id]);
   res.json({

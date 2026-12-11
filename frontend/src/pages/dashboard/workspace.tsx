@@ -578,7 +578,7 @@ export function LaboratoryWorkspace({ section }: Props) {
             .split(",")
             .map((id) => id.trim())
             .filter(Boolean);
-          if (!editingUser && values.role !== "admin" && selectedBranchIds.length === 0) {
+          if (values.role !== "admin" && selectedBranchIds.length === 0) {
             throw new Error("Non-admin users must be assigned to at least one branch");
           }
           payload = editingUser
@@ -587,6 +587,7 @@ export function LaboratoryWorkspace({ section }: Props) {
                 email: values.email,
                 role: values.role,
                 image: userImage || null,
+                branchIds: selectedBranchIds,
               }
             : {
                 name: values.name,
@@ -837,7 +838,9 @@ export function LaboratoryWorkspace({ section }: Props) {
         setPaystackReference(null);
       }
       toast.success("Payment received", {
-        description: `Receipt ${payment.receiptNumber} was created.`,
+        description: appliedReference
+          ? `Receipt ${payment.receiptNumber} was created for reference ${appliedReference}.`
+          : `Receipt ${payment.receiptNumber} was created.`,
       });
       setPaymentOrder(null);
       await load();
@@ -1385,7 +1388,7 @@ export function LaboratoryWorkspace({ section }: Props) {
                           role={userRole}
                           value={userBranchIds}
                           onChange={setUserBranchIds}
-                          disabled={Boolean(editingUser)}
+                          disabled={false}
                         />
                       </>
                     )}
