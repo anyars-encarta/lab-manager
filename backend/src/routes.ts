@@ -1953,6 +1953,7 @@ api.get("/payments/:id/receipt", asyncRoute(async (req, res) => {
   let receiptData: {
     payment: typeof payments.$inferSelect;
     order: typeof labOrders.$inferSelect;
+    branch: typeof branches.$inferSelect | undefined;
     patient: typeof patients.$inferSelect | undefined;
     profile: typeof laboratoryProfiles.$inferSelect | undefined;
     receiver: typeof users.$inferSelect | undefined;
@@ -1967,13 +1968,16 @@ api.get("/payments/:id/receipt", asyncRoute(async (req, res) => {
       if (!order) throw Object.assign(new Error("Order not found"), { statusCode: 404 });
       if (!order.branchId && scopedBranchIds) throw Object.assign(new Error("Order is not assigned to a branch"), { statusCode: 403 });
       if (order.branchId) ensureBranchAccess(scopedBranchIds, order.branchId);
+      const branch = order.branchId
+        ? await tx.query.branches.findFirst({ where: eq(branches.id, order.branchId) })
+        : undefined;
       const patient = await tx.query.patients.findFirst({ where: eq(patients.id, order.patientId) });
       const profile = (await tx.select().from(laboratoryProfiles).limit(1))[0];
       const receiver = await tx.query.users.findFirst({ where: eq(users.id, payment.receivedBy) });
       const orderPayments = await tx.select().from(payments)
         .where(eq(payments.orderId, order.id))
         .orderBy(asc(payments.receivedAt), asc(payments.id));
-      return { payment, order, patient, profile, receiver, orderPayments };
+      return { payment, order, branch, patient, profile, receiver, orderPayments };
     });
   } catch (error) {
     if (error && typeof error === "object" && "statusCode" in error) {
@@ -1982,7 +1986,7 @@ api.get("/payments/:id/receipt", asyncRoute(async (req, res) => {
     }
     throw error;
   }
-  const { payment, order, patient, profile, receiver, orderPayments } = receiptData;
+  const { payment, order, branch, patient, profile, receiver, orderPayments } = receiptData;
 
   res.setHeader("Content-Type", "application/pdf");
   res.setHeader("Content-Disposition", `inline; filename="${payment.receiptNumber}.pdf"`);
@@ -2012,6 +2016,7 @@ api.get("/payments/:id/receipt", asyncRoute(async (req, res) => {
   pdf.fontSize(9);
   pdf.text(`Receipt: ${payment.receiptNumber}`);
   pdf.text(`Order: ${order.orderNumber}`);
+  pdf.text(`Branch: ${branch?.name || "Unassigned"}`);
   pdf.text(`Patient: ${patient?.firstName || ""} ${patient?.lastName || ""}`);
   pdf.text(`Patient ID: ${patient?.patientNumber || ""}`);
   pdf.text(`Date: ${payment.receivedAt.toLocaleString()}`);
@@ -2310,6 +2315,9 @@ const buildLaboratoryReport = async (orderId: string) => {
   const order = await db.query.labOrders.findFirst({ where: eq(labOrders.id, orderId) });
   if (!order) throw Object.assign(new Error("Order not found"), { statusCode: 404 });
   if (order.status !== "completed") throw Object.assign(new Error("Report is available only after completion"), { statusCode: 409 });
+  const branch = order.branchId
+    ? await db.query.branches.findFirst({ where: eq(branches.id, order.branchId) })
+    : null;
   const patient = await db.query.patients.findFirst({ where: eq(patients.id, order.patientId) });
   const facility = await db.query.facilities.findFirst({ where: eq(facilities.id, order.facilityId) });
   const profile = (await db.select().from(laboratoryProfiles).limit(1))[0];
@@ -2417,14 +2425,16 @@ const buildLaboratoryReport = async (orderId: string) => {
   ensureSpace(84);
   drawSectionTitle("CLIENT INFORMATION");
   const infoY = pdf.y;
-  const infoHeight = 66;
+  const infoHeight = 88;
   const splitX = pageLeft + pageWidth * 0.72;
-  const firstRowY = infoY + infoHeight / 3;
-  const secondRowY = infoY + (infoHeight * 2) / 3;
+  const firstRowY = infoY + infoHeight / 4;
+  const secondRowY = infoY + infoHeight / 2;
+  const thirdRowY = infoY + (infoHeight * 3) / 4;
   pdf.rect(pageLeft, infoY, pageWidth, infoHeight).strokeColor(palette.border).stroke();
   pdf.moveTo(splitX, infoY).lineTo(splitX, infoY + infoHeight).strokeColor(palette.border).stroke();
   pdf.moveTo(pageLeft, firstRowY).lineTo(pageRight, firstRowY).strokeColor(palette.border).stroke();
   pdf.moveTo(pageLeft, secondRowY).lineTo(pageRight, secondRowY).strokeColor(palette.border).stroke();
+  pdf.moveTo(pageLeft, thirdRowY).lineTo(pageRight, thirdRowY).strokeColor(palette.border).stroke();
 
   const writeInfoCell = (x: number, y: number, width: number, label: string, value: string) => {
     const labelWidth = Math.min(60, width * 0.28);
@@ -2437,8 +2447,9 @@ const buildLaboratoryReport = async (orderId: string) => {
   writeInfoCell(splitX, infoY, pageRight - splitX, "AGE:", patientAge);
   writeInfoCell(pageLeft, firstRowY, splitX - pageLeft, "FACILITY:", facility?.name || "—");
   writeInfoCell(splitX, firstRowY, pageRight - splitX, "SEX:", patientSex || "—");
-  writeInfoCell(pageLeft, secondRowY, splitX - pageLeft, "PATIENT ID:", patient?.patientNumber || "—");
+  writeInfoCell(pageLeft, secondRowY, splitX - pageLeft, "BRANCH:", branch?.name || "—");
   writeInfoCell(splitX, secondRowY, pageRight - splitX, "ORDER NO:", order.orderNumber || "—");
+  writeInfoCell(pageLeft, thirdRowY, splitX - pageLeft, "PATIENT ID:", patient?.patientNumber || "—");
   pdf.y = infoY + infoHeight + 10;
 
   for (const item of items) {
@@ -2904,7 +2915,19 @@ const getReportData = async (
     if (facilityId) conditions.push(eq(labOrders.facilityId, facilityId));
     const rows = await db.select().from(labOrders)
       .where(conditions.length ? and(...conditions) : undefined);
+    let summaryBranchName = "All branches";
+    if (branchId) {
+      const selectedBranch = await db.query.branches.findFirst({ where: eq(branches.id, branchId) });
+      if (selectedBranch) summaryBranchName = selectedBranch.name;
+    } else if (scopedBranchIds?.length === 1) {
+      const onlyBranch = await db.query.branches.findFirst({ where: eq(branches.id, scopedBranchIds[0]) });
+      if (onlyBranch) summaryBranchName = onlyBranch.name;
+    } else if (scopedBranchIds && scopedBranchIds.length > 1) {
+      summaryBranchName = "Multiple branches";
+    }
+
     const summary = {
+      branchName: summaryBranchName,
       totalOrders: rows.length,
       completedOrders: rows.filter((row) => row.status === "completed").length,
       pendingOrders: rows.filter((row) => row.status !== "completed" && row.status !== "cancelled").length,
@@ -2933,6 +2956,7 @@ const getReportData = async (
       id: payments.id,
       receiptNumber: payments.receiptNumber,
       orderNumber: labOrders.orderNumber,
+      branchName: sql<string>`coalesce(${branches.name}, 'Unassigned')`,
       patientNumber: patients.patientNumber,
       patientName: sql<string>`concat_ws(' ', ${patients.firstName}, ${patients.lastName})`,
       amount: payments.amount,
@@ -2942,6 +2966,7 @@ const getReportData = async (
     }).from(payments)
       .innerJoin(labOrders, eq(payments.orderId, labOrders.id))
       .innerJoin(patients, eq(labOrders.patientId, patients.id))
+      .leftJoin(branches, eq(labOrders.branchId, branches.id))
       .where(conditions.length ? and(...conditions) : undefined)
       .orderBy(desc(payments.receivedAt));
     const total = rows.reduce((sum, row) => sum + numberValue(row.amount), 0);
@@ -2959,26 +2984,30 @@ const getReportData = async (
       id: investigations.id,
       code: investigations.code,
       name: investigations.name,
+      branchName: sql<string>`coalesce(${branches.name}, 'Unassigned')`,
       category: investigations.category,
       quantity: orderItems.quantity,
       lineTotal: orderItems.lineTotal,
     }).from(orderItems)
       .innerJoin(investigations, eq(orderItems.investigationId, investigations.id))
       .innerJoin(labOrders, eq(orderItems.orderId, labOrders.id))
+      .leftJoin(branches, eq(labOrders.branchId, branches.id))
       .where(conditions.length ? and(...conditions) : undefined);
     const grouped = new Map<string, any>();
     for (const row of rows) {
-      const current = grouped.get(row.id) || {
+      const key = `${row.id}:${row.branchName}`;
+      const current = grouped.get(key) || {
         id: row.id,
         code: row.code,
         name: row.name,
+        branchName: row.branchName,
         category: row.category || "",
         requests: 0,
         revenue: 0,
       };
       current.requests += Number(row.quantity || 1);
       current.revenue += numberValue(row.lineTotal);
-      grouped.set(row.id, current);
+      grouped.set(key, current);
     }
     const result = Array.from(grouped.values()).sort((a, b) => b.requests - a.requests);
     return { rows: result, total: result.reduce((sum, row) => sum + row.revenue, 0), period: { from, to } };
@@ -2999,6 +3028,7 @@ const getReportData = async (
     ));
     const rows = await db.select({
       id: patients.id,
+      branchName: sql<string>`coalesce(${branches.name}, 'Unassigned')`,
       patientNumber: patients.patientNumber,
       patientName: sql<string>`concat_ws(' ', ${patients.firstName}, ${patients.lastName})`,
       gender: patients.gender,
@@ -3008,6 +3038,7 @@ const getReportData = async (
       isInsured: patients.isInsured,
       createdAt: patients.createdAt,
     }).from(patients)
+      .leftJoin(branches, eq(patients.branchId, branches.id))
       .where(conditions.length ? and(...conditions) : undefined)
       .orderBy(desc(patients.createdAt));
     return { rows, total: rows.length, period: { from, to } };
@@ -3023,6 +3054,7 @@ const getReportData = async (
     const rows = await db.select({
       id: resultEntries.id,
       orderNumber: labOrders.orderNumber,
+      branchName: sql<string>`coalesce(${branches.name}, 'Unassigned')`,
       patientNumber: patients.patientNumber,
       patientName: sql<string>`concat_ws(' ', ${patients.firstName}, ${patients.lastName})`,
       investigation: investigations.name,
@@ -3036,6 +3068,7 @@ const getReportData = async (
       .innerJoin(parameters, eq(resultEntries.parameterId, parameters.id))
       .innerJoin(orderItems, eq(resultEntries.orderItemId, orderItems.id))
       .innerJoin(labOrders, eq(orderItems.orderId, labOrders.id))
+      .leftJoin(branches, eq(labOrders.branchId, branches.id))
       .innerJoin(patients, eq(labOrders.patientId, patients.id))
       .innerJoin(investigations, eq(orderItems.investigationId, investigations.id))
       .where(conditions.length ? and(...conditions) : undefined)
@@ -3060,6 +3093,7 @@ const getReportData = async (
   const rows = await db.select({
     id: labOrders.id,
     orderNumber: labOrders.orderNumber,
+    branchName: sql<string>`coalesce(${branches.name}, 'Unassigned')`,
     patientNumber: patients.patientNumber,
     patientName: sql<string>`concat_ws(' ', ${patients.firstName}, ${patients.lastName})`,
     status: labOrders.status,
@@ -3069,6 +3103,7 @@ const getReportData = async (
     createdAt: labOrders.createdAt,
   }).from(labOrders)
     .innerJoin(patients, eq(labOrders.patientId, patients.id))
+    .leftJoin(branches, eq(labOrders.branchId, branches.id))
     .where(conditions.length ? and(...conditions) : undefined)
     .orderBy(desc(labOrders.createdAt));
   const total = rows.reduce((sum, row) => sum + numberValue(row.totalAmount), 0);

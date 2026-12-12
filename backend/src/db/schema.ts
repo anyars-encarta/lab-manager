@@ -159,6 +159,12 @@ export const laboratoryProfiles = pgTable("laboratory_profiles", {
       precision: 10,
       scale: 2,
     }),
+  sendDailyAndWeeklyReports: boolean("send_daily_and_weekly_reports")
+      .notNull()
+      .default(false),
+  sendUserLoginReport: boolean("send_user_login_report")
+      .notNull()
+      .default(false),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
 
