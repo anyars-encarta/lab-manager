@@ -2241,7 +2241,7 @@ function BranchAssignmentField({
   const selectedBranches = branches.filter((branch) => value.includes(branch.id));
   const required = role !== "admin";
   const title = selectedBranches.length
-    ? selectedBranches.map((branch) => branch.code || branch.name).join(", ")
+    ? selectedBranches.map((branch) => branch.name).join(", ")
     : required ? "Select at least one branch" : "No branch assigned";
 
   return (
@@ -2707,7 +2707,7 @@ function RecordTable({
                   "—"
                 ) : column === "branches" && section === "users" ? (
                   Array.isArray(row.branches) && row.branches.length > 0
-                    ? row.branches.map((branch: { code?: string; name?: string }) => branch.code || branch.name).join(", ")
+                    ? row.branches.map((branch: { code?: string; name?: string }) => branch.name).join(", ")
                     : "—"
                 ) : column === "active" ? (
                   <Badge variant={row[column] ? "default" : "secondary"}>
