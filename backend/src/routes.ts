@@ -1120,7 +1120,10 @@ api.put("/laboratory-profile", requireRole("admin"), asyncRoute(async (req, res)
     slogan: z.string().nullable().optional(),
     currency: z.string().min(3).max(10).optional(),
     preAuthorizationCodes: z.string().nullable().optional(),
+    sendDailyAndWeeklyReports: z.boolean().optional(),
+    sendUserLoginReport: z.boolean().optional(),
   }).strip().parse(req.body);
+  const existing = (await db.select().from(laboratoryProfiles).limit(1))[0];
   const values = {
     name: body.name,
     logoUrl: body.logoUrl || null,
@@ -1129,9 +1132,12 @@ api.put("/laboratory-profile", requireRole("admin"), asyncRoute(async (req, res)
     email: body.email || null,
     slogan: body.slogan || null,
     currency: body.currency || "GHS",
-    preAuthorizationCodes: body.preAuthorizationCodes?.trim() || null
+    preAuthorizationCodes: body.preAuthorizationCodes?.trim() || null,
+    sendDailyAndWeeklyReports:
+      body.sendDailyAndWeeklyReports ?? existing?.sendDailyAndWeeklyReports ?? false,
+    sendUserLoginReport:
+      body.sendUserLoginReport ?? existing?.sendUserLoginReport ?? false,
   };
-  const existing = (await db.select().from(laboratoryProfiles).limit(1))[0];
   const [saved] = existing
     ? await db.update(laboratoryProfiles).set(values).where(eq(laboratoryProfiles.id, existing.id)).returning()
     : await db.insert(laboratoryProfiles).values(values).returning();

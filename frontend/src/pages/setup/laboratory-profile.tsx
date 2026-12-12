@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { toast } from "sonner";
 
@@ -18,7 +19,9 @@ const emptyProfile = {
   email: "",
   slogan: "",
   currency: "GHS",
-  preAuthorizationCodes: ""
+  preAuthorizationCodes: "",
+  sendDailyAndWeeklyReports: false,
+  sendUserLoginReport: false,
 };
 
 export function LaboratoryProfilePage() {
@@ -41,7 +44,9 @@ export function LaboratoryProfilePage() {
             email: profile.email || "",
             slogan: profile.slogan || "",
             currency: profile.currency || "GHS",
-            preAuthorizationCodes: profile.preAuthorizationCodes || ""
+            preAuthorizationCodes: profile.preAuthorizationCodes || "",
+            sendDailyAndWeeklyReports: Boolean(profile.sendDailyAndWeeklyReports),
+            sendUserLoginReport: Boolean(profile.sendUserLoginReport),
           });
         }
       })
@@ -216,6 +221,38 @@ export function LaboratoryProfilePage() {
                   onChange={(event) => setForm({ ...form, preAuthorizationCodes: event.target.value })}
                   placeholder="03-NR-00324,201300197"
                 />
+              </div>
+              <div className="space-y-3 rounded-lg border p-4">
+                <div className="flex items-center justify-between">
+                  <div className="pr-4">
+                    <Label htmlFor="sendDailyAndWeeklyReports">Daily and weekly SMS reports</Label>
+                    <p className="text-xs text-muted-foreground">
+                      Send daily and weekly business summaries to the facility phone number.
+                    </p>
+                  </div>
+                  <Switch
+                    id="sendDailyAndWeeklyReports"
+                    checked={form.sendDailyAndWeeklyReports}
+                    onCheckedChange={(checked) =>
+                      setForm((current) => ({ ...current, sendDailyAndWeeklyReports: checked }))
+                    }
+                  />
+                </div>
+                <div className="flex items-center justify-between border-t pt-3">
+                  <div className="pr-4">
+                    <Label htmlFor="sendUserLoginReport">User login SMS alerts</Label>
+                    <p className="text-xs text-muted-foreground">
+                      Send an SMS alert to the facility phone whenever a user logs in.
+                    </p>
+                  </div>
+                  <Switch
+                    id="sendUserLoginReport"
+                    checked={form.sendUserLoginReport}
+                    onCheckedChange={(checked) =>
+                      setForm((current) => ({ ...current, sendUserLoginReport: checked }))
+                    }
+                  />
+                </div>
               </div>
               <div>
                 <Button type="submit" className="gap-2 cursor-pointer" disabled={saving || uploading}>
