@@ -42,6 +42,18 @@ const asyncRoute = (handler: (req: Request, res: Response) => Promise<unknown>) 
     });
   };
 
+const getPostgresErrorMeta = (error: unknown) => {
+  if (!error || typeof error !== "object") return null;
+  const top = error as { code?: string; constraint?: string; cause?: unknown };
+  const cause = top.cause && typeof top.cause === "object"
+    ? top.cause as { code?: string; constraint?: string }
+    : null;
+  return {
+    code: top.code ?? cause?.code ?? null,
+    constraint: top.constraint ?? cause?.constraint ?? null,
+  };
+};
+
 type UserBranchSummary = {
   id: string;
   name: string;
@@ -559,6 +571,7 @@ api.post("/users", requireRole("admin"), asyncRoute(async (req, res) => {
   }
 
   const created = await auth.api.signUpEmail({
+    headers: new Headers({ "user-agent": "provisioning-signup" }),
     body: { name: body.name, email: body.email, password: body.password },
   });
   try {
@@ -594,37 +607,42 @@ api.patch("/users/:id", requireRole("admin"), asyncRoute(async (req, res) => {
     branchIds: z.array(z.uuid()).optional(),
   }).parse(req.body);
   const id = String(req.params.id);
-  const existingUser = await db.query.users.findFirst({ where: eq(users.id, id) });
-  if (!existingUser) return res.status(404).json({ error: "User not found" });
-  const nextRole = body.role || existingUser.role;
   const branchIds = body.branchIds ? Array.from(new Set(body.branchIds)) : undefined;
-  if (nextRole !== "admin") {
-    if (branchIds && branchIds.length === 0) {
-      return res.status(400).json({ error: "Non-admin users must be assigned to at least one branch" });
-    }
-    if (!branchIds) {
-      const countRows = await db.select({ count: sql<number>`count(*)::int` })
-        .from(userBranches)
-        .where(eq(userBranches.userId, id));
-      if (Number(countRows[0]?.count || 0) === 0) {
-        return res.status(400).json({ error: "Non-admin users must have at least one assigned branch" });
-      }
-    }
-  }
-  if (branchIds && branchIds.length > 0) {
-    const existingBranches = await db.select({ id: branches.id })
-      .from(branches)
-      .where(inArray(branches.id, branchIds));
-    if (existingBranches.length !== branchIds.length) {
-      return res.status(400).json({ error: "One or more selected branches are invalid" });
-    }
-  }
   const { branchIds: _branchIds, ...profileValues } = body;
   const values = {
     ...profileValues,
     updatedAt: new Date(),
   };
   const [updated] = await db.transaction(async (tx) => {
+    const [lockedUser] = await tx.select().from(users)
+      .where(eq(users.id, id))
+      .for("update");
+    if (!lockedUser) throw Object.assign(new Error("User not found"), { statusCode: 404 });
+
+    const nextRole = body.role || lockedUser.role;
+    if (nextRole !== "admin") {
+      if (branchIds && branchIds.length === 0) {
+        throw Object.assign(new Error("Non-admin users must be assigned to at least one branch"), { statusCode: 400 });
+      }
+      if (!branchIds) {
+        const countRows = await tx.select({ count: sql<number>`count(*)::int` })
+          .from(userBranches)
+          .where(eq(userBranches.userId, id));
+        if (Number(countRows[0]?.count || 0) === 0) {
+          throw Object.assign(new Error("Non-admin users must have at least one assigned branch"), { statusCode: 400 });
+        }
+      }
+    }
+
+    if (branchIds && branchIds.length > 0) {
+      const existingBranches = await tx.select({ id: branches.id })
+        .from(branches)
+        .where(inArray(branches.id, branchIds));
+      if (existingBranches.length !== branchIds.length) {
+        throw Object.assign(new Error("One or more selected branches are invalid"), { statusCode: 400 });
+      }
+    }
+
     const result = await tx.update(users).set(values).where(eq(users.id, id)).returning();
     if (branchIds) {
       await tx.delete(userBranches).where(eq(userBranches.userId, id));
@@ -875,7 +893,7 @@ api.get("/branches/:id", asyncRoute(async (req, res) => {
 
 api.post("/branches", requireRole("admin"), asyncRoute(async (req, res) => {
   const body = z.object({
-    name: z.string().trim().min(2),
+    name: z.string().trim().min(2).max(200),
     code: z.string().trim().min(1).max(50),
     address: z.union([z.string().trim(), z.literal("")]).optional(),
     phone: z.union([z.string().trim().max(30), z.literal("")]).optional(),
@@ -893,8 +911,8 @@ api.post("/branches", requireRole("admin"), asyncRoute(async (req, res) => {
     }).returning();
     res.status(201).json(created);
   } catch (error) {
-    const code = (error as { code?: string }).code;
-    if (code === "23505") {
+    const meta = getPostgresErrorMeta(error);
+    if (meta?.code === "23505" && meta.constraint === "branches_code_uidx") {
       return res.status(409).json({ error: "Branch code already exists" });
     }
     throw error;
@@ -903,7 +921,7 @@ api.post("/branches", requireRole("admin"), asyncRoute(async (req, res) => {
 
 api.patch("/branches/:id", requireRole("admin"), asyncRoute(async (req, res) => {
   const body = z.object({
-    name: z.string().trim().min(2).optional(),
+    name: z.string().trim().min(2).max(200).optional(),
     code: z.string().trim().min(1).max(50).optional(),
     address: z.union([z.string().trim(), z.literal("")]).nullable().optional(),
     phone: z.union([z.string().trim().max(30), z.literal("")]).nullable().optional(),
@@ -922,8 +940,8 @@ api.patch("/branches/:id", requireRole("admin"), asyncRoute(async (req, res) => 
     if (!updated) return res.status(404).json({ error: "Branch not found" });
     res.json(updated);
   } catch (error) {
-    const code = (error as { code?: string }).code;
-    if (code === "23505") {
+    const meta = getPostgresErrorMeta(error);
+    if (meta?.code === "23505" && meta.constraint === "branches_code_uidx") {
       return res.status(409).json({ error: "Branch code already exists" });
     }
     throw error;
@@ -931,8 +949,18 @@ api.patch("/branches/:id", requireRole("admin"), asyncRoute(async (req, res) => 
 }));
 
 api.delete("/branches/:id", requireRole("admin"), asyncRoute(async (req, res) => {
-  const [deleted] = await db.delete(branches).where(eq(branches.id, String(req.params.id))).returning();
-  if (!deleted) return res.status(404).json({ error: "Branch not found" });
+  const branchId = String(req.params.id);
+  const [deleted] = await db.delete(branches).where(and(
+    eq(branches.id, branchId),
+    sql`not exists (select 1 from ${userBranches} ub where ub.branch_id = ${branches.id})`,
+    sql`not exists (select 1 from ${patients} p where p.branch_id = ${branches.id})`,
+    sql`not exists (select 1 from ${labOrders} o where o.branch_id = ${branches.id})`,
+  )).returning();
+  if (!deleted) {
+    const existing = await db.query.branches.findFirst({ where: eq(branches.id, branchId) });
+    if (!existing) return res.status(404).json({ error: "Branch not found" });
+    return res.status(409).json({ error: "Transfer staff and records before deleting this branch" });
+  }
   res.status(204).send();
 }));
 
@@ -1138,14 +1166,28 @@ api.put("/laboratory-profile", requireRole("admin"), asyncRoute(async (req, res)
     slogan: body.slogan || null,
     currency: body.currency || "GHS",
     preAuthorizationCodes: body.preAuthorizationCodes?.trim() || null,
-    sendDailyAndWeeklyReports:
-      body.sendDailyAndWeeklyReports ?? existing?.sendDailyAndWeeklyReports ?? false,
-    sendUserLoginReport:
-      body.sendUserLoginReport ?? existing?.sendUserLoginReport ?? false,
+  };
+  const reportSettings: {
+    sendDailyAndWeeklyReports?: boolean;
+    sendUserLoginReport?: boolean;
+  } = {};
+  if ("sendDailyAndWeeklyReports" in body) {
+    reportSettings.sendDailyAndWeeklyReports = body.sendDailyAndWeeklyReports ?? false;
+  } else if (!existing) {
+    reportSettings.sendDailyAndWeeklyReports = false;
+  }
+  if ("sendUserLoginReport" in body) {
+    reportSettings.sendUserLoginReport = body.sendUserLoginReport ?? false;
+  } else if (!existing) {
+    reportSettings.sendUserLoginReport = false;
+  }
+  const payload = {
+    ...values,
+    ...reportSettings,
   };
   const [saved] = existing
-    ? await db.update(laboratoryProfiles).set(values).where(eq(laboratoryProfiles.id, existing.id)).returning()
-    : await db.insert(laboratoryProfiles).values(values).returning();
+    ? await db.update(laboratoryProfiles).set(payload).where(eq(laboratoryProfiles.id, existing.id)).returning()
+    : await db.insert(laboratoryProfiles).values(payload).returning();
   res.json(saved);
 }));
 
@@ -1675,7 +1717,16 @@ api.post("/orders", requireRole("admin", "frontdesk"), asyncRoute(async (req, re
   }
   const total = selected.reduce((sum, item) => sum + investigationCharge(item), 0);
   const order = await db.transaction(async (tx) => {
-    if (!patient.branchId) {
+    const [lockedPatient] = await tx.select().from(patients)
+      .where(eq(patients.id, patient.id))
+      .for("update");
+    if (!lockedPatient) {
+      throw Object.assign(new Error("Patient not found"), { statusCode: 404 });
+    }
+    if (lockedPatient.branchId && lockedPatient.branchId !== body.branchId) {
+      throw Object.assign(new Error("Selected patient belongs to a different branch"), { statusCode: 409 });
+    }
+    if (!lockedPatient.branchId) {
       const branchAssignment = await tx.update(patients)
         .set({ branchId: body.branchId })
         .where(and(eq(patients.id, patient.id), isNull(patients.branchId)))
@@ -1918,6 +1969,12 @@ api.post("/orders/:id/payments", requireRole("admin", "account", "frontdesk"), a
         .where(eq(labOrders.id, order.id))
         .for("update");
       if (!lockedOrder) throw Object.assign(new Error("Order not found"), { statusCode: 404 });
+      if (!lockedOrder.branchId && scopedBranchIds) {
+        throw Object.assign(new Error("Order is not assigned to a branch"), { statusCode: 403 });
+      }
+      if (lockedOrder.branchId) {
+        ensureBranchAccess(scopedBranchIds, lockedOrder.branchId);
+      }
 
       const paidMinor = toMinorUnits(lockedOrder.paidAmount);
       const totalMinor = toMinorUnits(lockedOrder.totalAmount);
@@ -3002,9 +3059,11 @@ const getReportData = async (
     if (facilityId) conditions.push(eq(labOrders.facilityId, facilityId));
     const rows = await db.select({
       id: investigations.id,
+      branchId: sql<string>`coalesce(${labOrders.branchId}::text, '__unassigned__')`,
       code: investigations.code,
       name: investigations.name,
       branchName: sql<string>`coalesce(${branches.name}, 'Unassigned')`,
+      branchCode: sql<string>`coalesce(${branches.code}, '')`,
       category: investigations.category,
       quantity: orderItems.quantity,
       lineTotal: orderItems.lineTotal,
@@ -3015,12 +3074,13 @@ const getReportData = async (
       .where(conditions.length ? and(...conditions) : undefined);
     const grouped = new Map<string, any>();
     for (const row of rows) {
-      const key = `${row.id}:${row.branchName}`;
+      const key = `${row.id}:${row.branchId}`;
       const current = grouped.get(key) || {
-        id: row.id,
+        id: key,
         code: row.code,
         name: row.name,
         branchName: row.branchName,
+        branchCode: row.branchCode || "",
         category: row.category || "",
         requests: 0,
         revenue: 0,

@@ -31,6 +31,9 @@ export const auth = betterAuth({
     session: {
       create: {
         after: async (session) => {
+          if (session.userAgent === "provisioning-signup") {
+            return;
+          }
           void (async () => {
             const [user] = await db.select({
               id: schema.users.id,

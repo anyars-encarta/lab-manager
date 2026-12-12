@@ -52,7 +52,9 @@ const getReportMetrics = async (periodStart: Date, periodEnd: Date) => {
     db.select({
       amount: payments.amount,
       method: payments.method,
+      branchId: sql<string>`coalesce(${labOrders.branchId}::text, '__unassigned__')`,
       branchName: sql<string>`coalesce(${branches.name}, 'Unassigned')`,
+      branchCode: sql<string>`coalesce(${branches.code}, '')`,
     }).from(payments)
       .innerJoin(labOrders, eq(payments.orderId, labOrders.id))
       .leftJoin(branches, eq(labOrders.branchId, branches.id))
@@ -67,7 +69,7 @@ const getReportMetrics = async (periodStart: Date, periodEnd: Date) => {
     insurance: 0,
     other: 0,
   };
-  const branchMap = new Map<string, number>();
+  const branchMap = new Map<string, { branchName: string; branchCode: string; amount: number }>();
   for (const payment of paymentRows) {
     const amount = Number(payment.amount || 0);
     if (payment.method === "cash") paymentTotals.cash += amount;
@@ -76,13 +78,21 @@ const getReportMetrics = async (periodStart: Date, periodEnd: Date) => {
     else if (payment.method === "bank") paymentTotals.bank += amount;
     else if (payment.method === "insurance") paymentTotals.insurance += amount;
     else paymentTotals.other += amount;
-    branchMap.set(
-      payment.branchName,
-      (branchMap.get(payment.branchName) || 0) + amount,
-    );
+    const current = branchMap.get(payment.branchId) || {
+      branchName: payment.branchName,
+      branchCode: payment.branchCode || "",
+      amount: 0,
+    };
+    current.amount += amount;
+    branchMap.set(payment.branchId, current);
   }
-  const branchTotals = Array.from(branchMap.entries())
-    .map(([branchName, amount]) => ({ branchName, amount }))
+  const branchTotals = Array.from(branchMap.values())
+    .map((branch) => ({
+      branchName: branch.branchCode
+        ? `${branch.branchName} (${branch.branchCode})`
+        : branch.branchName,
+      amount: branch.amount,
+    }))
     .sort((a, b) => b.amount - a.amount);
   const totalSales = paymentRows.reduce(
     (sum, row) => sum + Number(row.amount || 0),
@@ -136,6 +146,7 @@ const formatMoney = (value: number, currency: string) =>
 
 type ReportDispatchResult = {
   sent: boolean;
+  skipped?: boolean;
   recipient?: string;
   reason?: string;
 };
@@ -144,7 +155,7 @@ export const sendDailyBusinessReport = async (
   referenceDate: Date = new Date(),
 ): Promise<ReportDispatchResult> => {
   const context = await loadRecipient();
-  if ("error" in context) return { sent: false, reason: context.error };
+  if ("error" in context) return { sent: false, skipped: true, reason: context.error };
 
   const reportDate = new Date(referenceDate);
   reportDate.setUTCDate(reportDate.getUTCDate() - 1);
@@ -189,7 +200,7 @@ export const sendWeeklyBusinessReport = async (
   referenceDate: Date = new Date(),
 ): Promise<ReportDispatchResult> => {
   const context = await loadRecipient();
-  if ("error" in context) return { sent: false, reason: context.error };
+  if ("error" in context) return { sent: false, skipped: true, reason: context.error };
 
   const periodEnd = endOfUtcDay(referenceDate);
   const periodStart = startOfUtcDay(referenceDate);

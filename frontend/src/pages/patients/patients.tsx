@@ -597,6 +597,7 @@ export function PatientsPage() {
           patient.id === requestPatient.id
             ? {
                 ...patient,
+                branchId: requestBranchId,
                 isInsured: requestIsInsured,
                 nhisNumber: nhisNumber || undefined,
                 nhisStatus: nhisStatus || undefined,
@@ -702,6 +703,7 @@ export function PatientsPage() {
             patient.id === existingPatient.id
               ? {
                   ...patient,
+                  branchId,
                   isInsured,
                   nhisNumber: nhisNumber || undefined,
                   nhisStatus: nhisStatus || undefined,
@@ -1760,7 +1762,8 @@ function BranchSelect({
               {branches.map((branch) => (
                 <CommandItem
                   key={branch.id}
-                  value={`${branch.name} ${branch.code || ""}`}
+                  value={branch.id}
+                  keywords={[branch.name, branch.code || ""]}
                   onSelect={() => {
                     onChange(branch.id);
                     setOpen(false);

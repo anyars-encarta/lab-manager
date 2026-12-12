@@ -22,7 +22,7 @@ const isAuthorizedCronRequest = (req: express.Request) => {
 const handleCronRequest = async (
   req: express.Request,
   res: express.Response,
-  run: () => Promise<{ sent: boolean; reason?: string }>,
+  run: () => Promise<{ sent: boolean; skipped?: boolean; reason?: string }>,
 ) => {
   if (!isAuthorizedCronRequest(req)) {
     return res.status(401).json({ error: "Unauthorized" });
@@ -30,9 +30,11 @@ const handleCronRequest = async (
 
   try {
     const result = await run();
-    return res.status(result.sent ? 200 : 502).json({
+    const statusCode = result.sent || result.skipped ? 200 : 502;
+    return res.status(statusCode).json({
       sent: result.sent,
-      status: result.sent ? "sent" : "failed",
+      status: result.sent ? "sent" : result.skipped ? "skipped" : "failed",
+      reason: result.reason,
     });
   } catch (error) {
     const err = error as Error;

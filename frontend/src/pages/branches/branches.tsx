@@ -168,7 +168,7 @@ export function BranchesPage() {
         throw new Error(body?.error || "Unable to delete branch");
       }
       toast.success("Branch deleted");
-      await load();
+      await load(page, debouncedSearch);
     } catch (error) {
       toast.error("Unable to delete branch", {
         description: error instanceof Error ? error.message : "An unexpected error occurred",

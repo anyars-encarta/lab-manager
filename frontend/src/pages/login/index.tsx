@@ -43,7 +43,7 @@ export const Login = () => {
             <span className="text-blue-600">Connected care.</span>
           </h1>
           <p className="mt-5 max-w-lg text-lg leading-8 text-muted-foreground">
-            Manage patients, investigations, results and NHIA claims accross multiple branches from one secure workspace.
+            Manage patients, investigations, results and NHIA claims across multiple branches from one secure workspace.
           </p>
           <div className="mt-10 grid max-w-xl grid-cols-3 gap-4">
             <div className="rounded-xl border bg-white/70 p-4 backdrop-blur dark:bg-black/20">

@@ -162,21 +162,6 @@ export function Dashboard() {
   }, []);
 
   useEffect(() => {
-    if (identity?.role !== "admin" && branches.length > 0 && !branchId) {
-      setBranchId(branches[0].id);
-    }
-  }, [identity?.role, branches, branchId]);
-
-  useEffect(() => {
-    if (identity?.role !== "admin" && !branchId) {
-      setDashboardLoaded(true);
-      setOrdersLoaded(true);
-      setSummaryError("No branch assigned to this account.");
-      setOrdersError("No branch assigned to this account.");
-      setSmsBalance(null);
-      setSmsBalanceError("No branch assigned to this account.");
-      return;
-    }
     void loadSummary();
     void loadOrders();
     const loadSmsBalance = async () => {
