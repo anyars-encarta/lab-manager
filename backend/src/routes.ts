@@ -1,6 +1,6 @@
 import { Router, type Request, type Response } from "express";
 import { createHash } from "node:crypto";
-import { and, asc, desc, eq, gte, ilike, inArray, lt, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, ilike, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import PDFDocument from "pdfkit";
 import { z } from "zod";
 import { auth } from "./auth.js";
@@ -561,14 +561,19 @@ api.post("/users", requireRole("admin"), asyncRoute(async (req, res) => {
   const created = await auth.api.signUpEmail({
     body: { name: body.name, email: body.email, password: body.password },
   });
-  await db.update(users).set({ role: body.role, image: body.image || null }).where(eq(users.id, created.user.id));
-  if (branchIds.length > 0) {
-    await db.insert(userBranches).values(
-      branchIds.map((branchId) => ({
-        userId: created.user.id,
-        branchId,
-      })),
-    );
+  try {
+    await db.update(users).set({ role: body.role, image: body.image || null }).where(eq(users.id, created.user.id));
+    if (branchIds.length > 0) {
+      await db.insert(userBranches).values(
+        branchIds.map((branchId) => ({
+          userId: created.user.id,
+          branchId,
+        })),
+      );
+    }
+  } catch (error) {
+    await db.delete(users).where(eq(users.id, created.user.id));
+    throw error;
   }
   const user = await db.query.users.findFirst({ where: eq(users.id, created.user.id) });
   if (!user) return res.status(500).json({ error: "Unable to load created user" });
@@ -1671,7 +1676,16 @@ api.post("/orders", requireRole("admin", "frontdesk"), asyncRoute(async (req, re
   const total = selected.reduce((sum, item) => sum + investigationCharge(item), 0);
   const order = await db.transaction(async (tx) => {
     if (!patient.branchId) {
-      await tx.update(patients).set({ branchId: body.branchId }).where(eq(patients.id, patient.id));
+      const branchAssignment = await tx.update(patients)
+        .set({ branchId: body.branchId })
+        .where(and(eq(patients.id, patient.id), isNull(patients.branchId)))
+        .returning({ id: patients.id });
+      if (branchAssignment.length === 0) {
+        const latestPatient = await tx.query.patients.findFirst({ where: eq(patients.id, patient.id) });
+        if (latestPatient?.branchId && latestPatient.branchId !== body.branchId) {
+          throw Object.assign(new Error("Selected patient belongs to a different branch"), { statusCode: 409 });
+        }
+      }
     }
     if (body.isInsured !== undefined) {
       await tx.update(patients).set({

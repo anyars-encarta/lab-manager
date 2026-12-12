@@ -27,10 +27,12 @@ const emptyProfile = {
 export function LaboratoryProfilePage() {
   const [form, setForm] = useState(emptyProfile);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
 
   useEffect(() => {
+    setLoadError("");
     void fetch(`${API_URL}/api/laboratory-profile`, { credentials: "include" })
       .then(async (response) => {
         if (!response.ok) throw new Error("Unable to load laboratory profile");
@@ -50,7 +52,11 @@ export function LaboratoryProfilePage() {
           });
         }
       })
-      .catch((error) => toast.error(error instanceof Error ? error.message : "Unable to load laboratory profile"))
+      .catch((error) => {
+        const message = error instanceof Error ? error.message : "Unable to load laboratory profile";
+        setLoadError(message);
+        toast.error(message);
+      })
       .finally(() => setLoading(false));
   }, []);
 
@@ -135,6 +141,15 @@ export function LaboratoryProfilePage() {
         <CardContent>
           {loading ? (
             <p className="py-8 text-sm text-muted-foreground">Loading...</p>
+          ) : loadError ? (
+            <div className="space-y-3 py-4">
+              <p className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+                {loadError}
+              </p>
+              <Button type="button" variant="outline" className="cursor-pointer" onClick={() => window.location.reload()}>
+                Retry
+              </Button>
+            </div>
           ) : (
             <form className="grid gap-4 sm:max-w-2xl" onSubmit={submit}>
               <div className="space-y-2">

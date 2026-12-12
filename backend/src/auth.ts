@@ -31,7 +31,7 @@ export const auth = betterAuth({
     session: {
       create: {
         after: async (session) => {
-          try {
+          void (async () => {
             const [user] = await db.select({
               id: schema.users.id,
               name: schema.users.name,
@@ -56,11 +56,11 @@ export const auth = betterAuth({
                 reason: result.reason,
               });
             }
-          } catch (error) {
+          })().catch((error) => {
             console.error("Login report SMS dispatch failed", {
               message: error instanceof Error ? error.message : String(error),
             });
-          }
+          });
         },
       },
     },

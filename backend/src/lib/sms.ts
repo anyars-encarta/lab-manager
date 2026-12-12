@@ -130,9 +130,9 @@ const parseProviderCode = (value: string) => {
   return Number.parseInt(match[1], 10);
 };
 
-const isSuccessfulSmsResponse = (text: string, responseOk: boolean) => {
+const isSuccessfulSmsResponse = (text: string) => {
   const normalized = text.trim().toLowerCase();
-  if (!normalized) return responseOk;
+  if (!normalized) return false;
   if (/^(1000|1007)(?:\b|[:\-\s])/.test(normalized)) return true;
   if (/^(?:\d+[:\-\s]+)?(?:success|submitted|scheduled|queued|accepted|sent)\b/.test(normalized)) {
     return true;
@@ -140,7 +140,7 @@ const isSuccessfulSmsResponse = (text: string, responseOk: boolean) => {
   if (/failed|invalid|error|insufficient|rejected|empty/i.test(normalized)) {
     return false;
   }
-  return responseOk;
+  return false;
 };
 
 export const sendSms = async (opts: {
@@ -194,7 +194,7 @@ export const sendSms = async (opts: {
     }
 
     const message = normalizeSmsProviderMessage(text);
-    const success = isSuccessfulSmsResponse(text, res.ok);
+    const success = isSuccessfulSmsResponse(text);
     if (success) {
       return {
         success: true,
