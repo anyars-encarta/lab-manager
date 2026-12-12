@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useLogin } from "@refinedev/core";
-import { Activity, FlaskConical, ShieldCheck } from "lucide-react";
+import { Activity, FlaskConical, Network, ShieldCheck } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { InputPassword } from "@/components/refine-ui/form/input-password";
@@ -43,9 +43,9 @@ export const Login = () => {
             <span className="text-blue-600">Connected care.</span>
           </h1>
           <p className="mt-5 max-w-lg text-lg leading-8 text-muted-foreground">
-            Manage patients, investigations, results and NHIA claims from one secure workspace.
+            Manage patients, investigations, results and NHIA claims across multiple branches from one secure workspace.
           </p>
-          <div className="mt-10 grid max-w-xl grid-cols-2 gap-4">
+          <div className="mt-10 grid max-w-xl grid-cols-3 gap-4">
             <div className="rounded-xl border bg-white/70 p-4 backdrop-blur dark:bg-black/20">
               <Activity className="mb-3 h-5 w-5 text-blue-600" />
               <p className="font-semibold">Live workflows</p>
@@ -55,6 +55,11 @@ export const Login = () => {
               <ShieldCheck className="mb-3 h-5 w-5 text-emerald-600" />
               <p className="font-semibold">Role protected</p>
               <p className="mt-1 text-sm text-muted-foreground">Secure access by responsibility</p>
+            </div>
+            <div className="rounded-xl border bg-white/70 p-4 backdrop-blur dark:bg-black/20">
+              <Network className="mb-3 h-5 w-5 text-emerald-600" />
+              <p className="font-semibold">Multi-branch support</p>
+              <p className="mt-1 text-sm text-muted-foreground">Manage multiple branches seamlessly</p>
             </div>
           </div>
         </section>

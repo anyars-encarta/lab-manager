@@ -8,6 +8,7 @@ export type LabUser = {
   role: "admin" | "frontdesk" | "account" | "technician" | "doctor";
   active: boolean;
   image?: string;
+  branches?: Array<{ id: string; name: string; code: string }>;
 };
 
 let establishedAuthenticated = false;
@@ -109,6 +110,7 @@ export const authProvider: AuthProvider = {
       email: user.email,
       role: user.role,
       avatar: user.image,
+      branches: Array.isArray(user.branches) ? user.branches : [],
     };
   },
   onError: async (error) => {

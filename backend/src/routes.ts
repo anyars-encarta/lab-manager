@@ -1,11 +1,12 @@
 import { Router, type Request, type Response } from "express";
 import { createHash } from "node:crypto";
-import { and, asc, desc, eq, gte, ilike, lt, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, ilike, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import PDFDocument from "pdfkit";
 import { z } from "zod";
 import { auth } from "./auth.js";
 import { db } from "./db/index.js";
 import {
+  branches,
   clinicians,
   facilities,
   hostingRenewal,
@@ -20,6 +21,7 @@ import {
   payments,
   parameterReferenceRanges,
   resultEntries,
+  userBranches,
   users,
 } from "./db/schema.js";
 import { requireAuth, requireRole } from "./middleware.js";
@@ -30,8 +32,82 @@ export const publicApi = Router();
 
 const asyncRoute = (handler: (req: Request, res: Response) => Promise<unknown>) =>
   (req: Request, res: Response, next: (error?: unknown) => void) => {
-    Promise.resolve(handler(req, res)).catch(next);
+    Promise.resolve(handler(req, res)).catch((error: unknown) => {
+      if (error && typeof error === "object" && "statusCode" in error) {
+        const statusError = error as { statusCode: number; message: string };
+        res.status(statusError.statusCode).json({ error: statusError.message });
+        return;
+      }
+      next(error);
+    });
   };
+
+const getPostgresErrorMeta = (error: unknown) => {
+  if (!error || typeof error !== "object") return null;
+  const top = error as { code?: string; constraint?: string; cause?: unknown };
+  const cause = top.cause && typeof top.cause === "object"
+    ? top.cause as { code?: string; constraint?: string }
+    : null;
+  return {
+    code: top.code ?? cause?.code ?? null,
+    constraint: top.constraint ?? cause?.constraint ?? null,
+  };
+};
+
+type UserBranchSummary = {
+  id: string;
+  name: string;
+  code: string;
+};
+
+const listUserBranches = async (userIds: string[]) => {
+  if (userIds.length === 0) return new Map<string, UserBranchSummary[]>();
+  const rows = await db.select({
+    userId: userBranches.userId,
+    branchId: branches.id,
+    branchName: branches.name,
+    branchCode: branches.code,
+  })
+    .from(userBranches)
+    .innerJoin(branches, eq(userBranches.branchId, branches.id))
+    .where(inArray(userBranches.userId, userIds))
+    .orderBy(asc(branches.name), asc(branches.code));
+  const branchesByUserId = new Map<string, UserBranchSummary[]>();
+  for (const row of rows) {
+    const list = branchesByUserId.get(row.userId) || [];
+    list.push({
+      id: row.branchId,
+      name: row.branchName,
+      code: row.branchCode,
+    });
+    branchesByUserId.set(row.userId, list);
+  }
+  return branchesByUserId;
+};
+
+const getUserBranchIds = async (userId: string) => {
+  const rows = await db.select({ branchId: userBranches.branchId })
+    .from(userBranches)
+    .where(eq(userBranches.userId, userId));
+  return rows.map((row) => row.branchId);
+};
+
+const getScopedBranchIds = async (req: Request) => {
+  if (!req.appUser) throw Object.assign(new Error("Authentication required"), { statusCode: 401 });
+  if (req.appUser.role === "admin") return null;
+  const branchIds = await getUserBranchIds(req.appUser.id);
+  if (branchIds.length === 0) {
+    throw Object.assign(new Error("No branch assigned to this account"), { statusCode: 403 });
+  }
+  return branchIds;
+};
+
+const ensureBranchAccess = (branchIds: string[] | null, branchId: string) => {
+  if (!branchIds) return;
+  if (!branchIds.includes(branchId)) {
+    throw Object.assign(new Error("You do not have access to this branch"), { statusCode: 403 });
+  }
+};
 
 api.use(requireAuth);
 
@@ -422,7 +498,17 @@ const readLimitedImage = async (url: string, maxBytes = 5 * 1024 * 1024) => {
   return image;
 };
 
-api.get("/me", (req, res) => res.json({ user: req.appUser }));
+api.get("/me", asyncRoute(async (req, res) => {
+  const user = req.appUser;
+  if (!user) return res.status(401).json({ error: "Authentication required" });
+  const branchesByUserId = await listUserBranches([user.id]);
+  res.json({
+    user: {
+      ...user,
+      branches: branchesByUserId.get(user.id) || [],
+    },
+  });
+}));
 
 api.get("/sms/balance", asyncRoute(async (_req, res) => {
   const result = await getSmsBalance();
@@ -444,14 +530,22 @@ api.get("/users", requireRole("admin"), asyncRoute(async (_req, res) => {
     .from(users)
     .where(sql`lower(${users.email}) != 'admin@encarta.local'`)
     .orderBy(asc(users.name));
-  res.json(rows);
+  const branchesByUserId = await listUserBranches(rows.map((user) => user.id));
+  res.json(rows.map((user) => ({
+    ...user,
+    branches: branchesByUserId.get(user.id) || [],
+  })));
 }));
 
 api.get("/users/:id", requireRole("admin"), asyncRoute(async (req, res) => {
   const id = String(req.params.id);
   const user = await db.query.users.findFirst({ where: eq(users.id, id) });
   if (!user) return res.status(404).json({ error: "User not found" });
-  res.json(user);
+  const branchesByUserId = await listUserBranches([user.id]);
+  res.json({
+    ...user,
+    branches: branchesByUserId.get(user.id) || [],
+  });
 }));
 
 api.post("/users", requireRole("admin"), asyncRoute(async (req, res) => {
@@ -461,14 +555,46 @@ api.post("/users", requireRole("admin"), asyncRoute(async (req, res) => {
     password: z.string().min(8),
     role: z.enum(["admin", "frontdesk", "account", "technician", "doctor"]),
     image: z.string().nullable().optional(),
+    branchIds: z.array(z.uuid()).optional(),
   }).parse(req.body);
+  const branchIds = Array.from(new Set(body.branchIds || []));
+  if (body.role !== "admin" && branchIds.length === 0) {
+    return res.status(400).json({ error: "Non-admin users must be assigned to at least one branch" });
+  }
+  if (branchIds.length > 0) {
+    const existingBranches = await db.select({ id: branches.id })
+      .from(branches)
+      .where(inArray(branches.id, branchIds));
+    if (existingBranches.length !== branchIds.length) {
+      return res.status(400).json({ error: "One or more selected branches are invalid" });
+    }
+  }
 
   const created = await auth.api.signUpEmail({
+    headers: new Headers({ "user-agent": "provisioning-signup" }),
     body: { name: body.name, email: body.email, password: body.password },
   });
-  await db.update(users).set({ role: body.role, image: body.image || null }).where(eq(users.id, created.user.id));
+  try {
+    await db.update(users).set({ role: body.role, image: body.image || null }).where(eq(users.id, created.user.id));
+    if (branchIds.length > 0) {
+      await db.insert(userBranches).values(
+        branchIds.map((branchId) => ({
+          userId: created.user.id,
+          branchId,
+        })),
+      );
+    }
+  } catch (error) {
+    await db.delete(users).where(eq(users.id, created.user.id));
+    throw error;
+  }
   const user = await db.query.users.findFirst({ where: eq(users.id, created.user.id) });
-  res.status(201).json(user);
+  if (!user) return res.status(500).json({ error: "Unable to load created user" });
+  const branchesByUserId = await listUserBranches([user.id]);
+  res.status(201).json({
+    ...user,
+    branches: branchesByUserId.get(user.id) || [],
+  });
 }));
 
 api.patch("/users/:id", requireRole("admin"), asyncRoute(async (req, res) => {
@@ -478,15 +604,65 @@ api.patch("/users/:id", requireRole("admin"), asyncRoute(async (req, res) => {
     image: z.string().nullable().optional(),
     role: z.enum(["admin", "frontdesk", "account", "technician", "doctor"]).optional(),
     active: z.boolean().optional(),
+    branchIds: z.array(z.uuid()).optional(),
   }).parse(req.body);
   const id = String(req.params.id);
+  const branchIds = body.branchIds ? Array.from(new Set(body.branchIds)) : undefined;
+  const { branchIds: _branchIds, ...profileValues } = body;
   const values = {
-    ...body,
+    ...profileValues,
     updatedAt: new Date(),
   };
-  const [updated] = await db.update(users).set(values).where(eq(users.id, id)).returning();
+  const [updated] = await db.transaction(async (tx) => {
+    const [lockedUser] = await tx.select().from(users)
+      .where(eq(users.id, id))
+      .for("update");
+    if (!lockedUser) throw Object.assign(new Error("User not found"), { statusCode: 404 });
+
+    const nextRole = body.role || lockedUser.role;
+    if (nextRole !== "admin") {
+      if (branchIds && branchIds.length === 0) {
+        throw Object.assign(new Error("Non-admin users must be assigned to at least one branch"), { statusCode: 400 });
+      }
+      if (!branchIds) {
+        const countRows = await tx.select({ count: sql<number>`count(*)::int` })
+          .from(userBranches)
+          .where(eq(userBranches.userId, id));
+        if (Number(countRows[0]?.count || 0) === 0) {
+          throw Object.assign(new Error("Non-admin users must have at least one assigned branch"), { statusCode: 400 });
+        }
+      }
+    }
+
+    if (branchIds && branchIds.length > 0) {
+      const existingBranches = await tx.select({ id: branches.id })
+        .from(branches)
+        .where(inArray(branches.id, branchIds));
+      if (existingBranches.length !== branchIds.length) {
+        throw Object.assign(new Error("One or more selected branches are invalid"), { statusCode: 400 });
+      }
+    }
+
+    const result = await tx.update(users).set(values).where(eq(users.id, id)).returning();
+    if (branchIds) {
+      await tx.delete(userBranches).where(eq(userBranches.userId, id));
+      if (branchIds.length > 0) {
+        await tx.insert(userBranches).values(
+          branchIds.map((branchId) => ({
+            userId: id,
+            branchId,
+          })),
+        );
+      }
+    }
+    return result;
+  });
   if (!updated) return res.status(404).json({ error: "User not found" });
-  res.json(updated);
+  const branchesByUserId = await listUserBranches([updated.id]);
+  res.json({
+    ...updated,
+    branches: branchesByUserId.get(updated.id) || [],
+  });
 }));
 
 api.patch("/users/me/profile", asyncRoute(async (req, res) => {
@@ -679,6 +855,115 @@ api.patch("/facilities/:id", requireRole("admin"), asyncRoute(async (req, res) =
   res.json(updated);
 }));
 
+api.get("/branches", asyncRoute(async (req, res) => {
+  const search = typeof req.query.search === "string" ? req.query.search.trim() : "";
+  const scopedBranchIds = await getScopedBranchIds(req);
+  const hasPagination = req.query.page !== undefined || req.query.pageSize !== undefined || req.query.search !== undefined;
+  const scopeWhere = scopedBranchIds ? inArray(branches.id, scopedBranchIds) : undefined;
+  if (!hasPagination) {
+    res.json(await db.select().from(branches).where(scopeWhere).orderBy(asc(branches.name)));
+    return;
+  }
+  const page = Math.max(1, Number(req.query.page || 1) || 1);
+  const pageSize = Math.min(100, Math.max(1, Number(req.query.pageSize || 20) || 20));
+  const offset = (page - 1) * pageSize;
+  const searchWhere = search
+    ? or(
+        ilike(branches.name, `%${search}%`),
+        ilike(branches.code, `%${search}%`),
+        ilike(branches.phone, `%${search}%`),
+        ilike(branches.email, `%${search}%`),
+      )
+    : undefined;
+  const where = and(scopeWhere, searchWhere);
+  const [rows, countRows] = await Promise.all([
+    db.select().from(branches).where(where).orderBy(asc(branches.name)).limit(pageSize).offset(offset),
+    db.select({ count: sql<number>`count(*)::int` }).from(branches).where(where),
+  ]);
+  res.json({ data: rows, page, pageSize, total: Number(countRows[0]?.count || 0) });
+}));
+
+api.get("/branches/:id", asyncRoute(async (req, res) => {
+  const branch = await db.query.branches.findFirst({ where: eq(branches.id, String(req.params.id)) });
+  if (!branch) return res.status(404).json({ error: "Branch not found" });
+  const scopedBranchIds = await getScopedBranchIds(req);
+  ensureBranchAccess(scopedBranchIds, branch.id);
+  res.json(branch);
+}));
+
+api.post("/branches", requireRole("admin"), asyncRoute(async (req, res) => {
+  const body = z.object({
+    name: z.string().trim().min(2).max(200),
+    code: z.string().trim().min(1).max(50),
+    address: z.union([z.string().trim(), z.literal("")]).optional(),
+    phone: z.union([z.string().trim().max(30), z.literal("")]).optional(),
+    email: z.union([z.email(), z.literal("")]).optional(),
+    active: z.boolean().optional(),
+  }).parse(req.body);
+  try {
+    const [created] = await db.insert(branches).values({
+      name: body.name,
+      code: body.code,
+      address: body.address || null,
+      phone: body.phone || null,
+      email: body.email || null,
+      active: body.active ?? true,
+    }).returning();
+    res.status(201).json(created);
+  } catch (error) {
+    const meta = getPostgresErrorMeta(error);
+    if (meta?.code === "23505" && meta.constraint === "branches_code_uidx") {
+      return res.status(409).json({ error: "Branch code already exists" });
+    }
+    throw error;
+  }
+}));
+
+api.patch("/branches/:id", requireRole("admin"), asyncRoute(async (req, res) => {
+  const body = z.object({
+    name: z.string().trim().min(2).max(200).optional(),
+    code: z.string().trim().min(1).max(50).optional(),
+    address: z.union([z.string().trim(), z.literal("")]).nullable().optional(),
+    phone: z.union([z.string().trim().max(30), z.literal("")]).nullable().optional(),
+    email: z.union([z.email(), z.literal("")]).nullable().optional(),
+    active: z.boolean().optional(),
+  }).parse(req.body);
+  const values = {
+    ...body,
+    address: body.address === "" ? null : body.address,
+    phone: body.phone === "" ? null : body.phone,
+    email: body.email === "" ? null : body.email,
+    updatedAt: new Date(),
+  };
+  try {
+    const [updated] = await db.update(branches).set(values).where(eq(branches.id, String(req.params.id))).returning();
+    if (!updated) return res.status(404).json({ error: "Branch not found" });
+    res.json(updated);
+  } catch (error) {
+    const meta = getPostgresErrorMeta(error);
+    if (meta?.code === "23505" && meta.constraint === "branches_code_uidx") {
+      return res.status(409).json({ error: "Branch code already exists" });
+    }
+    throw error;
+  }
+}));
+
+api.delete("/branches/:id", requireRole("admin"), asyncRoute(async (req, res) => {
+  const branchId = String(req.params.id);
+  const [deleted] = await db.delete(branches).where(and(
+    eq(branches.id, branchId),
+    sql`not exists (select 1 from ${userBranches} ub where ub.branch_id = ${branches.id})`,
+    sql`not exists (select 1 from ${patients} p where p.branch_id = ${branches.id})`,
+    sql`not exists (select 1 from ${labOrders} o where o.branch_id = ${branches.id})`,
+  )).returning();
+  if (!deleted) {
+    const existing = await db.query.branches.findFirst({ where: eq(branches.id, branchId) });
+    if (!existing) return res.status(404).json({ error: "Branch not found" });
+    return res.status(409).json({ error: "Transfer staff and records before deleting this branch" });
+  }
+  res.status(204).send();
+}));
+
 api.get("/clinicians", asyncRoute(async (req, res) => {
   const search = typeof req.query.search === "string" ? req.query.search.trim() : "";
   const page = Math.max(1, Number(req.query.page || 1) || 1);
@@ -868,7 +1153,10 @@ api.put("/laboratory-profile", requireRole("admin"), asyncRoute(async (req, res)
     slogan: z.string().nullable().optional(),
     currency: z.string().min(3).max(10).optional(),
     preAuthorizationCodes: z.string().nullable().optional(),
+    sendDailyAndWeeklyReports: z.boolean().optional(),
+    sendUserLoginReport: z.boolean().optional(),
   }).strip().parse(req.body);
+  const existing = (await db.select().from(laboratoryProfiles).limit(1))[0];
   const values = {
     name: body.name,
     logoUrl: body.logoUrl || null,
@@ -877,12 +1165,29 @@ api.put("/laboratory-profile", requireRole("admin"), asyncRoute(async (req, res)
     email: body.email || null,
     slogan: body.slogan || null,
     currency: body.currency || "GHS",
-    preAuthorizationCodes: body.preAuthorizationCodes?.trim() || null
+    preAuthorizationCodes: body.preAuthorizationCodes?.trim() || null,
   };
-  const existing = (await db.select().from(laboratoryProfiles).limit(1))[0];
+  const reportSettings: {
+    sendDailyAndWeeklyReports?: boolean;
+    sendUserLoginReport?: boolean;
+  } = {};
+  if ("sendDailyAndWeeklyReports" in body) {
+    reportSettings.sendDailyAndWeeklyReports = body.sendDailyAndWeeklyReports ?? false;
+  } else if (!existing) {
+    reportSettings.sendDailyAndWeeklyReports = false;
+  }
+  if ("sendUserLoginReport" in body) {
+    reportSettings.sendUserLoginReport = body.sendUserLoginReport ?? false;
+  } else if (!existing) {
+    reportSettings.sendUserLoginReport = false;
+  }
+  const payload = {
+    ...values,
+    ...reportSettings,
+  };
   const [saved] = existing
-    ? await db.update(laboratoryProfiles).set(values).where(eq(laboratoryProfiles.id, existing.id)).returning()
-    : await db.insert(laboratoryProfiles).values(values).returning();
+    ? await db.update(laboratoryProfiles).set(payload).where(eq(laboratoryProfiles.id, existing.id)).returning()
+    : await db.insert(laboratoryProfiles).values(payload).returning();
   res.json(saved);
 }));
 
@@ -1173,10 +1478,12 @@ api.delete("/parameter-reference-ranges/:id", requireRole("admin"), asyncRoute(a
 
 api.get("/patients", asyncRoute(async (req, res) => {
   const search = typeof req.query.search === "string" ? req.query.search.trim().toLowerCase() : "";
+  const branchId = typeof req.query.branchId === "string" ? req.query.branchId : "";
+  const scopedBranchIds = await getScopedBranchIds(req);
   const page = Math.max(1, Number(req.query.page || 1) || 1);
   const pageSize = Math.min(100, Math.max(1, Number(req.query.pageSize || 20) || 20));
   const offset = (page - 1) * pageSize;
-  const where = search
+  const searchWhere = search
     ? or(
         ilike(sql<string>`concat(${patients.firstName}, ' ', ${patients.lastName})`, `%${search}%`),
         ilike(patients.firstName, `%${search}%`),
@@ -1186,6 +1493,10 @@ api.get("/patients", asyncRoute(async (req, res) => {
         ilike(patients.phone, `%${search}%`),
       )
     : undefined;
+  if (branchId) ensureBranchAccess(scopedBranchIds, branchId);
+  const scopeWhere = scopedBranchIds ? inArray(patients.branchId, scopedBranchIds) : undefined;
+  const branchWhere = branchId ? eq(patients.branchId, branchId) : undefined;
+  const where = and(scopeWhere, branchWhere, searchWhere);
   const [rows, countRows] = await Promise.all([
     db.select().from(patients).where(where).orderBy(desc(patients.createdAt)).limit(pageSize).offset(offset),
     db.select({ count: sql<number>`count(*)::int` }).from(patients).where(where),
@@ -1199,6 +1510,7 @@ api.get("/patients", asyncRoute(async (req, res) => {
 
 api.post("/patients", requireRole("admin", "frontdesk"), asyncRoute(async (req, res) => {
   const body = z.object({
+    branchId: z.uuid(),
     facilityId: z.uuid(),
     firstName: z.string().min(1),
     lastName: z.string().min(1),
@@ -1211,6 +1523,8 @@ api.post("/patients", requireRole("admin", "frontdesk"), asyncRoute(async (req, 
     nhisStatus: z.string().optional(),
     isInsured: z.boolean().optional(),
   }).parse(req.body);
+  const scopedBranchIds = await getScopedBranchIds(req);
+  ensureBranchAccess(scopedBranchIds, body.branchId);
   if (body.isInsured) {
     if (!body.nhisNumber?.trim()) return res.status(400).json({ error: "NHIS number is required for insured patients" });
     if (!body.nhisStatus?.trim()) return res.status(400).json({ error: "NHIS status is required for insured patients" });
@@ -1225,6 +1539,7 @@ api.post("/patients", requireRole("admin", "frontdesk"), asyncRoute(async (req, 
 
 api.patch("/patients/:id", requireRole("admin", "frontdesk"), asyncRoute(async (req, res) => {
   const body = z.object({
+    branchId: z.uuid(),
     facilityId: z.uuid(),
     firstName: z.string().trim().min(1),
     lastName: z.string().trim().min(1),
@@ -1237,6 +1552,11 @@ api.patch("/patients/:id", requireRole("admin", "frontdesk"), asyncRoute(async (
     nhisStatus: z.string().trim().optional(),
     isInsured: z.boolean(),
   }).parse(req.body);
+  const scopedBranchIds = await getScopedBranchIds(req);
+  ensureBranchAccess(scopedBranchIds, body.branchId);
+  const existingPatient = await db.query.patients.findFirst({ where: eq(patients.id, String(req.params.id)) });
+  if (!existingPatient) return res.status(404).json({ error: "Patient not found" });
+  if (existingPatient.branchId) ensureBranchAccess(scopedBranchIds, existingPatient.branchId);
 
   if (body.isInsured) {
     if (!body.nhisNumber) return res.status(400).json({ error: "NHIS number is required for insured patients" });
@@ -1244,6 +1564,7 @@ api.patch("/patients/:id", requireRole("admin", "frontdesk"), asyncRoute(async (
   }
 
   const [updated] = await db.update(patients).set({
+    branchId: body.branchId,
     facilityId: body.facilityId,
     firstName: body.firstName,
     lastName: body.lastName,
@@ -1257,13 +1578,13 @@ api.patch("/patients/:id", requireRole("admin", "frontdesk"), asyncRoute(async (
     isInsured: body.isInsured,
     updatedAt: new Date(),
   }).where(eq(patients.id, String(req.params.id))).returning();
-
   if (!updated) return res.status(404).json({ error: "Patient not found" });
   res.json(updated);
 }));
 
 api.post("/patients/register-request", requireRole("admin", "frontdesk"), asyncRoute(async (req, res) => {
   const body = z.object({
+    branchId: z.uuid(),
     facilityId: z.uuid(),
     firstName: z.string().min(1),
     lastName: z.string().min(1),
@@ -1280,6 +1601,8 @@ api.post("/patients/register-request", requireRole("admin", "frontdesk"), asyncR
     notes: z.string().optional(),
     investigationIds: z.array(z.uuid()).min(1),
   }).parse(req.body);
+  const scopedBranchIds = await getScopedBranchIds(req);
+  ensureBranchAccess(scopedBranchIds, body.branchId);
   const clinician = await db.query.clinicians.findFirst({
     where: and(eq(clinicians.id, body.clinicianId), eq(clinicians.active, true)),
   });
@@ -1302,6 +1625,7 @@ api.post("/patients/register-request", requireRole("admin", "frontdesk"), asyncR
   const total = selected.reduce((sum, item) => sum + investigationCharge(item), 0);
   const result = await db.transaction(async (tx) => {
     const [patient] = await tx.insert(patients).values({
+      branchId: body.branchId,
       facilityId: body.facilityId,
       patientNumber: prefixNumber("PAT"),
       firstName: body.firstName,
@@ -1321,6 +1645,7 @@ api.post("/patients/register-request", requireRole("admin", "frontdesk"), asyncR
       claimId: prefixNumber("CLA"),
       claimCheckCode: body.claimCheckCode?.trim() || null,
       isInsured: body.isInsured,
+      branchId: body.branchId,
       patientId: patient.id,
       facilityId: body.facilityId,
       createdBy: req.appUser!.id,
@@ -1349,6 +1674,7 @@ api.post("/patients/register-request", requireRole("admin", "frontdesk"), asyncR
 
 api.post("/orders", requireRole("admin", "frontdesk"), asyncRoute(async (req, res) => {
   const body = z.object({
+    branchId: z.uuid(),
     facilityId: z.uuid(),
     patientId: z.uuid(),
     clinicianId: z.uuid(),
@@ -1359,6 +1685,8 @@ api.post("/orders", requireRole("admin", "frontdesk"), asyncRoute(async (req, re
     claimCheckCode: z.string().trim().max(100).optional(),
     investigationIds: z.array(z.uuid()).min(1),
   }).parse(req.body);
+  const scopedBranchIds = await getScopedBranchIds(req);
+  ensureBranchAccess(scopedBranchIds, body.branchId);
   const clinician = await db.query.clinicians.findFirst({
     where: and(eq(clinicians.id, body.clinicianId), eq(clinicians.active, true)),
   });
@@ -1372,6 +1700,9 @@ api.post("/orders", requireRole("admin", "frontdesk"), asyncRoute(async (req, re
 
   const patient = await db.query.patients.findFirst({ where: eq(patients.id, body.patientId) });
   if (!patient) return res.status(404).json({ error: "Patient not found" });
+  if (patient.branchId && patient.branchId !== body.branchId) {
+    return res.status(400).json({ error: "Selected patient belongs to a different branch" });
+  }
   const effectiveNhisNumber = body.nhisNumber !== undefined
     ? body.nhisNumber.trim() || null
     : patient.nhisNumber;
@@ -1386,6 +1717,27 @@ api.post("/orders", requireRole("admin", "frontdesk"), asyncRoute(async (req, re
   }
   const total = selected.reduce((sum, item) => sum + investigationCharge(item), 0);
   const order = await db.transaction(async (tx) => {
+    const [lockedPatient] = await tx.select().from(patients)
+      .where(eq(patients.id, patient.id))
+      .for("update");
+    if (!lockedPatient) {
+      throw Object.assign(new Error("Patient not found"), { statusCode: 404 });
+    }
+    if (lockedPatient.branchId && lockedPatient.branchId !== body.branchId) {
+      throw Object.assign(new Error("Selected patient belongs to a different branch"), { statusCode: 409 });
+    }
+    if (!lockedPatient.branchId) {
+      const branchAssignment = await tx.update(patients)
+        .set({ branchId: body.branchId })
+        .where(and(eq(patients.id, patient.id), isNull(patients.branchId)))
+        .returning({ id: patients.id });
+      if (branchAssignment.length === 0) {
+        const latestPatient = await tx.query.patients.findFirst({ where: eq(patients.id, patient.id) });
+        if (latestPatient?.branchId && latestPatient.branchId !== body.branchId) {
+          throw Object.assign(new Error("Selected patient belongs to a different branch"), { statusCode: 409 });
+        }
+      }
+    }
     if (body.isInsured !== undefined) {
       await tx.update(patients).set({
         isInsured: body.isInsured,
@@ -1403,6 +1755,7 @@ api.post("/orders", requireRole("admin", "frontdesk"), asyncRoute(async (req, re
       claimId: prefixNumber("CLA"),
       claimCheckCode: body.claimCheckCode?.trim() || null,
       isInsured: effectiveIsInsured,
+      branchId: body.branchId,
       patientId: body.patientId,
       facilityId: body.facilityId,
       createdBy: req.appUser!.id,
@@ -1425,6 +1778,8 @@ api.post("/orders", requireRole("admin", "frontdesk"), asyncRoute(async (req, re
 
 api.get("/orders", asyncRoute(async (req, res) => {
   const status = typeof req.query.status === "string" ? req.query.status : undefined;
+  const branchId = typeof req.query.branchId === "string" ? req.query.branchId : "";
+  const scopedBranchIds = await getScopedBranchIds(req);
   const search = typeof req.query.search === "string" ? req.query.search.trim().toLowerCase() : "";
   const page = Math.max(1, Number(req.query.page || 1) || 1);
   const pageSize = Math.min(100, Math.max(1, Number(req.query.pageSize || 20) || 20));
@@ -1452,7 +1807,10 @@ api.get("/orders", asyncRoute(async (req, res) => {
         matchingPatientIds.length ? sql`${labOrders.patientId} in ${matchingPatientIds}` : undefined,
       )
     : undefined;
-  const where = and(statusWhere, searchWhere);
+  if (branchId) ensureBranchAccess(scopedBranchIds, branchId);
+  const scopeWhere = scopedBranchIds ? inArray(labOrders.branchId, scopedBranchIds) : undefined;
+  const branchWhere = branchId ? eq(labOrders.branchId, branchId) : undefined;
+  const where = and(scopeWhere, branchWhere, statusWhere, searchWhere);
   const [allRows, countRows] = await Promise.all([
     db.select().from(labOrders)
       .where(where)
@@ -1483,6 +1841,9 @@ api.get("/orders", asyncRoute(async (req, res) => {
 api.get("/orders/:id", asyncRoute(async (req, res) => {
   const order = await db.query.labOrders.findFirst({ where: eq(labOrders.id, String(req.params.id)) });
   if (!order) return res.status(404).json({ error: "Order not found" });
+  const scopedBranchIds = await getScopedBranchIds(req);
+  if (!order.branchId && scopedBranchIds) throw Object.assign(new Error("Order is not assigned to a branch"), { statusCode: 403 });
+  if (order.branchId) ensureBranchAccess(scopedBranchIds, order.branchId);
   const items = await db.select().from(orderItems).where(eq(orderItems.orderId, order.id));
   const patient = await db.query.patients.findFirst({ where: eq(patients.id, order.patientId) });
   const detailedItems = await Promise.all(items.map(async (item) => {
@@ -1538,21 +1899,24 @@ api.get("/orders/:id", asyncRoute(async (req, res) => {
   res.json({ ...order, patient, items: detailedItems });
 }));
 
-api.get("/payments/paystack/config", requireRole("admin", "account"), asyncRoute(async (_req, res) => {
+api.get("/payments/paystack/config", requireRole("admin", "account", "frontdesk"), asyncRoute(async (_req, res) => {
   res.json({
     publicKey: PAYSTACK_BUSINESS_PUBLIC_KEY,
   });
 }));
 
-api.post("/orders/:id/payments", requireRole("admin", "account"), asyncRoute(async (req, res) => {
+api.post("/orders/:id/payments", requireRole("admin", "account", "frontdesk"), asyncRoute(async (req, res) => {
   const body = z.object({
     amount: z.coerce.number().min(0),
     discountAmount: z.coerce.number().min(0).optional().default(0),
     method: z.enum(["cash", "card", "mobile_money", "bank", "insurance"]),
     reference: z.string().optional(),
   }).parse(req.body);
+  const scopedBranchIds = await getScopedBranchIds(req);
   const order = await db.query.labOrders.findFirst({ where: eq(labOrders.id, String(req.params.id)) });
   if (!order) return res.status(404).json({ error: "Order not found" });
+  if (!order.branchId && scopedBranchIds) throw Object.assign(new Error("Order is not assigned to a branch"), { statusCode: 403 });
+  if (order.branchId) ensureBranchAccess(scopedBranchIds, order.branchId);
   const requestedPaymentMinor = toMinorUnits(body.amount);
   const requestedDiscountMinor = toMinorUnits(body.discountAmount);
   if (requestedPaymentMinor < 0 || requestedDiscountMinor < 0) {
@@ -1605,6 +1969,12 @@ api.post("/orders/:id/payments", requireRole("admin", "account"), asyncRoute(asy
         .where(eq(labOrders.id, order.id))
         .for("update");
       if (!lockedOrder) throw Object.assign(new Error("Order not found"), { statusCode: 404 });
+      if (!lockedOrder.branchId && scopedBranchIds) {
+        throw Object.assign(new Error("Order is not assigned to a branch"), { statusCode: 403 });
+      }
+      if (lockedOrder.branchId) {
+        ensureBranchAccess(scopedBranchIds, lockedOrder.branchId);
+      }
 
       const paidMinor = toMinorUnits(lockedOrder.paidAmount);
       const totalMinor = toMinorUnits(lockedOrder.totalAmount);
@@ -1656,9 +2026,11 @@ api.post("/orders/:id/payments", requireRole("admin", "account"), asyncRoute(asy
 }));
 
 api.get("/payments/:id/receipt", asyncRoute(async (req, res) => {
+  const scopedBranchIds = await getScopedBranchIds(req);
   let receiptData: {
     payment: typeof payments.$inferSelect;
     order: typeof labOrders.$inferSelect;
+    branch: typeof branches.$inferSelect | undefined;
     patient: typeof patients.$inferSelect | undefined;
     profile: typeof laboratoryProfiles.$inferSelect | undefined;
     receiver: typeof users.$inferSelect | undefined;
@@ -1671,13 +2043,18 @@ api.get("/payments/:id/receipt", asyncRoute(async (req, res) => {
       if (!payment) throw Object.assign(new Error("Payment not found"), { statusCode: 404 });
       const order = await tx.query.labOrders.findFirst({ where: eq(labOrders.id, payment.orderId) });
       if (!order) throw Object.assign(new Error("Order not found"), { statusCode: 404 });
+      if (!order.branchId && scopedBranchIds) throw Object.assign(new Error("Order is not assigned to a branch"), { statusCode: 403 });
+      if (order.branchId) ensureBranchAccess(scopedBranchIds, order.branchId);
+      const branch = order.branchId
+        ? await tx.query.branches.findFirst({ where: eq(branches.id, order.branchId) })
+        : undefined;
       const patient = await tx.query.patients.findFirst({ where: eq(patients.id, order.patientId) });
       const profile = (await tx.select().from(laboratoryProfiles).limit(1))[0];
       const receiver = await tx.query.users.findFirst({ where: eq(users.id, payment.receivedBy) });
       const orderPayments = await tx.select().from(payments)
         .where(eq(payments.orderId, order.id))
         .orderBy(asc(payments.receivedAt), asc(payments.id));
-      return { payment, order, patient, profile, receiver, orderPayments };
+      return { payment, order, branch, patient, profile, receiver, orderPayments };
     });
   } catch (error) {
     if (error && typeof error === "object" && "statusCode" in error) {
@@ -1686,7 +2063,7 @@ api.get("/payments/:id/receipt", asyncRoute(async (req, res) => {
     }
     throw error;
   }
-  const { payment, order, patient, profile, receiver, orderPayments } = receiptData;
+  const { payment, order, branch, patient, profile, receiver, orderPayments } = receiptData;
 
   res.setHeader("Content-Type", "application/pdf");
   res.setHeader("Content-Disposition", `inline; filename="${payment.receiptNumber}.pdf"`);
@@ -1716,6 +2093,7 @@ api.get("/payments/:id/receipt", asyncRoute(async (req, res) => {
   pdf.fontSize(9);
   pdf.text(`Receipt: ${payment.receiptNumber}`);
   pdf.text(`Order: ${order.orderNumber}`);
+  pdf.text(`Branch: ${branch?.name || "Unassigned"}`);
   pdf.text(`Patient: ${patient?.firstName || ""} ${patient?.lastName || ""}`);
   pdf.text(`Patient ID: ${patient?.patientNumber || ""}`);
   pdf.text(`Date: ${payment.receivedAt.toLocaleString()}`);
@@ -1759,6 +2137,11 @@ api.patch("/orders/:orderId/items/:itemId/status", requireRole("admin", "technic
     : body.sampleStatus === "received" ? { receivedAt: new Date() } : {};
   const orderId = String(req.params.orderId);
   const itemId = String(req.params.itemId);
+  const scopedBranchIds = await getScopedBranchIds(req);
+  const order = await db.query.labOrders.findFirst({ where: eq(labOrders.id, orderId) });
+  if (!order) return res.status(404).json({ error: "Order not found" });
+  if (!order.branchId && scopedBranchIds) throw Object.assign(new Error("Order is not assigned to a branch"), { statusCode: 403 });
+  if (order.branchId) ensureBranchAccess(scopedBranchIds, order.branchId);
   const [updated] = await db.update(orderItems).set({ sampleStatus: body.sampleStatus, ...timestamp })
     .where(and(eq(orderItems.id, itemId), eq(orderItems.orderId, orderId))).returning();
   if (!updated) return res.status(404).json({ error: "Order item not found" });
@@ -1777,6 +2160,7 @@ api.post("/orders/:orderId/items/:itemId/results", requireRole("admin", "technic
   }).parse(req.body);
   const orderId = String(req.params.orderId);
   const itemId = String(req.params.itemId);
+  const scopedBranchIds = await getScopedBranchIds(req);
   const seenParameterIds = new Set<string>();
   for (const result of body.results) {
     if (seenParameterIds.has(result.parameterId)) {
@@ -1790,6 +2174,8 @@ api.post("/orders/:orderId/items/:itemId/results", requireRole("admin", "technic
       .where(eq(labOrders.id, orderId))
       .for("update");
     if (!lockedOrder) throw Object.assign(new Error("Order not found"), { statusCode: 404 });
+    if (!lockedOrder.branchId && scopedBranchIds) throw Object.assign(new Error("Order is not assigned to a branch"), { statusCode: 403 });
+    if (lockedOrder.branchId) ensureBranchAccess(scopedBranchIds, lockedOrder.branchId);
     if (numberValue(lockedOrder.paidAmount) < numberValue(lockedOrder.totalAmount)) {
       throw Object.assign(
         new Error("Payment must be received in full before results can be captured"),
@@ -1944,12 +2330,15 @@ api.post("/orders/:orderId/items/:itemId/results", requireRole("admin", "technic
 
 api.post("/orders/:id/complete", requireRole("admin", "technician"), asyncRoute(async (req, res) => {
   const orderId = String(req.params.id);
+  const scopedBranchIds = await getScopedBranchIds(req);
   try {
     const updated = await db.transaction(async (tx) => {
       const [lockedOrder] = await tx.select().from(labOrders)
         .where(eq(labOrders.id, orderId))
         .for("update");
       if (!lockedOrder) throw Object.assign(new Error("Order not found"), { statusCode: 404 });
+      if (!lockedOrder.branchId && scopedBranchIds) throw Object.assign(new Error("Order is not assigned to a branch"), { statusCode: 403 });
+      if (lockedOrder.branchId) ensureBranchAccess(scopedBranchIds, lockedOrder.branchId);
       if (numberValue(lockedOrder.paidAmount) < numberValue(lockedOrder.totalAmount)) {
         throw Object.assign(
           new Error("Payment must be received in full before the report can be completed"),
@@ -2003,6 +2392,9 @@ const buildLaboratoryReport = async (orderId: string) => {
   const order = await db.query.labOrders.findFirst({ where: eq(labOrders.id, orderId) });
   if (!order) throw Object.assign(new Error("Order not found"), { statusCode: 404 });
   if (order.status !== "completed") throw Object.assign(new Error("Report is available only after completion"), { statusCode: 409 });
+  const branch = order.branchId
+    ? await db.query.branches.findFirst({ where: eq(branches.id, order.branchId) })
+    : null;
   const patient = await db.query.patients.findFirst({ where: eq(patients.id, order.patientId) });
   const facility = await db.query.facilities.findFirst({ where: eq(facilities.id, order.facilityId) });
   const profile = (await db.select().from(laboratoryProfiles).limit(1))[0];
@@ -2110,14 +2502,16 @@ const buildLaboratoryReport = async (orderId: string) => {
   ensureSpace(84);
   drawSectionTitle("CLIENT INFORMATION");
   const infoY = pdf.y;
-  const infoHeight = 66;
+  const infoHeight = 88;
   const splitX = pageLeft + pageWidth * 0.72;
-  const firstRowY = infoY + infoHeight / 3;
-  const secondRowY = infoY + (infoHeight * 2) / 3;
+  const firstRowY = infoY + infoHeight / 4;
+  const secondRowY = infoY + infoHeight / 2;
+  const thirdRowY = infoY + (infoHeight * 3) / 4;
   pdf.rect(pageLeft, infoY, pageWidth, infoHeight).strokeColor(palette.border).stroke();
   pdf.moveTo(splitX, infoY).lineTo(splitX, infoY + infoHeight).strokeColor(palette.border).stroke();
   pdf.moveTo(pageLeft, firstRowY).lineTo(pageRight, firstRowY).strokeColor(palette.border).stroke();
   pdf.moveTo(pageLeft, secondRowY).lineTo(pageRight, secondRowY).strokeColor(palette.border).stroke();
+  pdf.moveTo(pageLeft, thirdRowY).lineTo(pageRight, thirdRowY).strokeColor(palette.border).stroke();
 
   const writeInfoCell = (x: number, y: number, width: number, label: string, value: string) => {
     const labelWidth = Math.min(60, width * 0.28);
@@ -2130,8 +2524,9 @@ const buildLaboratoryReport = async (orderId: string) => {
   writeInfoCell(splitX, infoY, pageRight - splitX, "AGE:", patientAge);
   writeInfoCell(pageLeft, firstRowY, splitX - pageLeft, "FACILITY:", facility?.name || "—");
   writeInfoCell(splitX, firstRowY, pageRight - splitX, "SEX:", patientSex || "—");
-  writeInfoCell(pageLeft, secondRowY, splitX - pageLeft, "PATIENT ID:", patient?.patientNumber || "—");
+  writeInfoCell(pageLeft, secondRowY, splitX - pageLeft, "BRANCH:", branch?.name || "—");
   writeInfoCell(splitX, secondRowY, pageRight - splitX, "ORDER NO:", order.orderNumber || "—");
+  writeInfoCell(pageLeft, thirdRowY, splitX - pageLeft, "PATIENT ID:", patient?.patientNumber || "—");
   pdf.y = infoY + infoHeight + 10;
 
   for (const item of items) {
@@ -2280,6 +2675,11 @@ const buildLaboratoryReport = async (orderId: string) => {
 };
 
 api.get("/orders/:id/report", asyncRoute(async (req, res) => {
+  const scopedBranchIds = await getScopedBranchIds(req);
+  const targetOrder = await db.query.labOrders.findFirst({ where: eq(labOrders.id, String(req.params.id)) });
+  if (!targetOrder) return res.status(404).json({ error: "Order not found" });
+  if (!targetOrder.branchId && scopedBranchIds) throw Object.assign(new Error("Order is not assigned to a branch"), { statusCode: 403 });
+  if (targetOrder.branchId) ensureBranchAccess(scopedBranchIds, targetOrder.branchId);
   try {
     const { order, buffer } = await buildLaboratoryReport(String(req.params.id));
     res.setHeader("Content-Type", "application/pdf");
@@ -2294,8 +2694,11 @@ api.get("/orders/:id/report", asyncRoute(async (req, res) => {
 
 api.post("/orders/:id/send-report", asyncRoute(async (req, res) => {
   const orderId = String(req.params.id);
+  const scopedBranchIds = await getScopedBranchIds(req);
   const order = await db.query.labOrders.findFirst({ where: eq(labOrders.id, orderId) });
   if (!order) return res.status(404).json({ error: "Order not found" });
+  if (!order.branchId && scopedBranchIds) throw Object.assign(new Error("Order is not assigned to a branch"), { statusCode: 403 });
+  if (order.branchId) ensureBranchAccess(scopedBranchIds, order.branchId);
   if (order.status !== "completed") return res.status(409).json({ error: "Report is available only after completion" });
   if (!order.clinicianId) return res.status(400).json({ error: "This order has no selected clinician" });
 
@@ -2340,8 +2743,13 @@ api.get("/reports/summary", requireRole("admin", "doctor", "account"), asyncRout
   const to = typeof req.query.to === "string" && req.query.to
     ? exclusiveEndDate(req.query.to)
     : new Date();
+  const scopedBranchIds = await getScopedBranchIds(req);
+  const branchId = typeof req.query.branchId === "string" ? req.query.branchId : "";
   const facilityId = typeof req.query.facilityId === "string" ? req.query.facilityId : "";
+  if (branchId) ensureBranchAccess(scopedBranchIds, branchId);
   const conditions = [gte(labOrders.createdAt, from), lt(labOrders.createdAt, to)];
+  if (scopedBranchIds) conditions.push(inArray(labOrders.branchId, scopedBranchIds));
+  if (branchId) conditions.push(eq(labOrders.branchId, branchId));
   if (facilityId) conditions.push(eq(labOrders.facilityId, facilityId));
   const rows = await db.select().from(labOrders).where(and(...conditions));
   res.json({
@@ -2354,32 +2762,34 @@ api.get("/reports/summary", requireRole("admin", "doctor", "account"), asyncRout
   });
 }));
 
-api.get("/reports/dashboard", requireRole("admin", "doctor", "account", "frontdesk", "technician"), asyncRoute(async (_req, res) => {
+api.get("/reports/dashboard", requireRole("admin", "doctor", "account", "frontdesk", "technician"), asyncRoute(async (req, res) => {
   const now = new Date();
   const periodStart = new Date(now);
   periodStart.setUTCDate(periodStart.getUTCDate() - 29);
   periodStart.setUTCHours(0, 0, 0, 0);
+  const scopedBranchIds = await getScopedBranchIds(req);
+  const branchId = typeof req.query.branchId === "string" ? req.query.branchId : "";
+  if (branchId) ensureBranchAccess(scopedBranchIds, branchId);
+  const orderScopeConditions = [];
+  if (scopedBranchIds) orderScopeConditions.push(inArray(labOrders.branchId, scopedBranchIds));
+  if (branchId) orderScopeConditions.push(eq(labOrders.branchId, branchId));
+  const orderScopeWhere = orderScopeConditions.length ? and(...orderScopeConditions) : undefined;
+  const patientScopeConditions = [];
+  if (scopedBranchIds) patientScopeConditions.push(inArray(patients.branchId, scopedBranchIds));
+  if (branchId) patientScopeConditions.push(eq(patients.branchId, branchId));
+  const patientScopeWhere = patientScopeConditions.length ? and(...patientScopeConditions) : undefined;
 
   const [
     orderRows,
     patientCountRows,
     investigationCountRows,
-    recentPayments,
-    recentResultRows,
     utilizationRows,
   ] = await Promise.all([
     db.select().from(labOrders)
-      .where(gte(labOrders.createdAt, periodStart))
+      .where(and(gte(labOrders.createdAt, periodStart), orderScopeWhere))
       .orderBy(desc(labOrders.createdAt)),
-    db.select({ count: sql<number>`count(*)::int` }).from(patients),
+    db.select({ count: sql<number>`count(*)::int` }).from(patients).where(patientScopeWhere),
     db.select({ count: sql<number>`count(*)::int` }).from(investigations).where(eq(investigations.active, true)),
-    db.select({
-      amount: payments.amount,
-      method: payments.method,
-      receivedAt: payments.receivedAt,
-    }).from(payments).where(gte(payments.receivedAt, periodStart)),
-    db.select({ id: resultEntries.id }).from(resultEntries)
-      .where(gte(resultEntries.enteredAt, periodStart)),
     db.select({
       investigationId: investigations.id,
       name: investigations.name,
@@ -2387,8 +2797,20 @@ api.get("/reports/dashboard", requireRole("admin", "doctor", "account", "frontde
     }).from(orderItems)
       .innerJoin(investigations, eq(orderItems.investigationId, investigations.id))
       .innerJoin(labOrders, eq(orderItems.orderId, labOrders.id))
-      .where(gte(labOrders.createdAt, periodStart)),
+      .where(and(gte(labOrders.createdAt, periodStart), orderScopeWhere)),
   ]);
+  const filteredRecentPayments = (await db.select({
+    amount: payments.amount,
+    method: payments.method,
+    receivedAt: payments.receivedAt,
+    branchId: labOrders.branchId,
+  }).from(payments)
+    .innerJoin(labOrders, eq(payments.orderId, labOrders.id))
+    .where(and(gte(payments.receivedAt, periodStart), orderScopeWhere)));
+  const filteredRecentResultRows = (await db.select({ id: resultEntries.id }).from(resultEntries)
+    .innerJoin(orderItems, eq(resultEntries.orderItemId, orderItems.id))
+    .innerJoin(labOrders, eq(orderItems.orderId, labOrders.id))
+    .where(and(gte(resultEntries.enteredAt, periodStart), orderScopeWhere)));
 
   const dailyMap = new Map<string, { date: string; orders: number; billed: number; collected: number }>();
   for (let offset = 29; offset >= 0; offset -= 1) {
@@ -2409,7 +2831,7 @@ api.get("/reports/dashboard", requireRole("admin", "doctor", "account", "frontde
       bucket.billed += numberValue(order.totalAmount);
     }
   }
-  for (const payment of recentPayments) {
+  for (const payment of filteredRecentPayments) {
     const key = payment.receivedAt.toISOString().slice(0, 10);
     const bucket = dailyMap.get(key);
     if (bucket) {
@@ -2423,7 +2845,7 @@ api.get("/reports/dashboard", requireRole("admin", "doctor", "account", "frontde
   })).filter((item) => item.value > 0);
 
   const paymentMap = new Map<string, number>();
-  for (const payment of recentPayments) {
+  for (const payment of filteredRecentPayments) {
     const method = payment.method.replace(/_/g, " ");
     paymentMap.set(method, (paymentMap.get(method) || 0) + numberValue(payment.amount));
   }
@@ -2439,8 +2861,72 @@ api.get("/reports/dashboard", requireRole("admin", "doctor", "account", "frontde
     .sort((a, b) => b.requests - a.requests)
     .slice(0, 8);
 
+  const branchPerformance = req.appUser?.role === "admin"
+    ? await (async () => {
+      const branchIds = [...new Set(
+        [
+          ...orderRows.map((order) => order.branchId).filter((value): value is string => Boolean(value)),
+          ...filteredRecentPayments.map((payment) => payment.branchId).filter((value): value is string => Boolean(value)),
+        ],
+      )];
+      const branchRows = branchIds.length
+        ? await db.select({
+          id: branches.id,
+          name: branches.name,
+          code: branches.code,
+        }).from(branches).where(inArray(branches.id, branchIds))
+        : [];
+      const branchNameById = new Map(
+        branchRows.map((branch) => [
+          branch.id,
+          `${branch.name}${branch.code ? ` — ${branch.code}` : ""}`,
+        ]),
+      );
+      const map = new Map<string, {
+        branchId: string;
+        branchName: string;
+        orders: number;
+        billed: number;
+        collected: number;
+        outstanding: number;
+      }>();
+      const ensureBucket = (branchKey: string, branchName: string) => {
+        if (!map.has(branchKey)) {
+          map.set(branchKey, {
+            branchId: branchKey,
+            branchName,
+            orders: 0,
+            billed: 0,
+            collected: 0,
+            outstanding: 0,
+          });
+        }
+        return map.get(branchKey)!;
+      };
+
+      for (const order of orderRows) {
+        const key = order.branchId || "unassigned";
+        const name = order.branchId ? (branchNameById.get(order.branchId) || "Unknown branch") : "Unassigned";
+        const bucket = ensureBucket(key, name);
+        bucket.orders += 1;
+        bucket.billed += numberValue(order.totalAmount);
+        bucket.outstanding += Math.max(0, numberValue(order.totalAmount) - numberValue(order.paidAmount));
+      }
+      for (const payment of filteredRecentPayments) {
+        const key = payment.branchId || "unassigned";
+        const name = payment.branchId ? (branchNameById.get(payment.branchId) || "Unknown branch") : "Unassigned";
+        const bucket = ensureBucket(key, name);
+        bucket.collected += numberValue(payment.amount);
+      }
+
+      return Array.from(map.values())
+        .sort((a, b) => b.billed - a.billed)
+        .slice(0, 10);
+    })()
+    : [];
+
   const totalBilled = orderRows.reduce((sum, order) => sum + numberValue(order.totalAmount), 0);
-  const paymentTotal = recentPayments.reduce((sum, payment) => sum + numberValue(payment.amount), 0);
+  const paymentTotal = filteredRecentPayments.reduce((sum, payment) => sum + numberValue(payment.amount), 0);
   const totalCollected = paymentTotal;
   const outstanding = orderRows.reduce(
     (sum, order) => sum + Math.max(0, numberValue(order.totalAmount) - numberValue(order.paidAmount)),
@@ -2457,21 +2943,25 @@ api.get("/reports/dashboard", requireRole("admin", "doctor", "account", "frontde
       completed: orderRows.filter((order) => order.status === "completed").length,
       pending: orderRows.filter((order) => !["completed", "cancelled"].includes(order.status)).length,
       insuredOrders: orderRows.filter((order) => order.isInsured).length,
-      resultEntries: recentResultRows.length,
+      resultEntries: filteredRecentResultRows.length,
       totalBilled,
       totalCollected,
       outstanding,
       payments: paymentTotal,
-      paymentCount: recentPayments.length,
+      paymentCount: filteredRecentPayments.length,
     },
     daily: Array.from(dailyMap.values()),
     statusBreakdown: statusCounts,
     paymentBreakdown,
     topInvestigations,
+    branchPerformance,
   });
 }));
 
-const getReportData = async (query: Record<string, unknown>) => {
+const getReportData = async (
+  query: Record<string, unknown>,
+  requester: { id: string; role: "admin" | "frontdesk" | "account" | "technician" | "doctor" },
+) => {
   const type = typeof query.type === "string" ? query.type : "orders";
   const from = typeof query.from === "string" && query.from
     ? new Date(`${query.from}T00:00:00Z`)
@@ -2479,6 +2969,13 @@ const getReportData = async (query: Record<string, unknown>) => {
   const to = typeof query.to === "string" && query.to
     ? exclusiveEndDate(query.to)
     : null;
+  const scopedBranchIds = requester.role === "admin" ? null : await getUserBranchIds(requester.id);
+  const userBranchIds = scopedBranchIds ?? [];
+  if (requester.role !== "admin" && userBranchIds.length === 0) {
+    throw Object.assign(new Error("No branch assigned to this account"), { statusCode: 403 });
+  }
+  const branchId = typeof query.branchId === "string" ? query.branchId : "";
+  if (branchId) ensureBranchAccess(scopedBranchIds, branchId);
   const facilityId = typeof query.facilityId === "string" ? query.facilityId : "";
   const status = typeof query.status === "string" ? query.status : "";
   const paymentStatus = typeof query.paymentStatus === "string" ? query.paymentStatus : "";
@@ -2490,10 +2987,24 @@ const getReportData = async (query: Record<string, unknown>) => {
     const conditions = [];
     if (from) conditions.push(gte(labOrders.createdAt, from));
     if (to) conditions.push(lt(labOrders.createdAt, to));
+    if (scopedBranchIds) conditions.push(inArray(labOrders.branchId, scopedBranchIds));
+    if (branchId) conditions.push(eq(labOrders.branchId, branchId));
     if (facilityId) conditions.push(eq(labOrders.facilityId, facilityId));
     const rows = await db.select().from(labOrders)
       .where(conditions.length ? and(...conditions) : undefined);
+    let summaryBranchName = "All branches";
+    if (branchId) {
+      const selectedBranch = await db.query.branches.findFirst({ where: eq(branches.id, branchId) });
+      if (selectedBranch) summaryBranchName = selectedBranch.name;
+    } else if (scopedBranchIds?.length === 1) {
+      const onlyBranch = await db.query.branches.findFirst({ where: eq(branches.id, scopedBranchIds[0]) });
+      if (onlyBranch) summaryBranchName = onlyBranch.name;
+    } else if (scopedBranchIds && scopedBranchIds.length > 1) {
+      summaryBranchName = "Multiple branches";
+    }
+
     const summary = {
+      branchName: summaryBranchName,
       totalOrders: rows.length,
       completedOrders: rows.filter((row) => row.status === "completed").length,
       pendingOrders: rows.filter((row) => row.status !== "completed" && row.status !== "cancelled").length,
@@ -2509,6 +3020,8 @@ const getReportData = async (query: Record<string, unknown>) => {
     const conditions = [];
     if (from) conditions.push(gte(payments.receivedAt, from));
     if (to) conditions.push(lt(payments.receivedAt, to));
+    if (scopedBranchIds) conditions.push(inArray(labOrders.branchId, scopedBranchIds));
+    if (branchId) conditions.push(eq(labOrders.branchId, branchId));
     if (facilityId) conditions.push(eq(labOrders.facilityId, facilityId));
     if (paymentStatus) conditions.push(eq(labOrders.paymentStatus, paymentStatusFilter));
     if (search) conditions.push(or(
@@ -2520,6 +3033,7 @@ const getReportData = async (query: Record<string, unknown>) => {
       id: payments.id,
       receiptNumber: payments.receiptNumber,
       orderNumber: labOrders.orderNumber,
+      branchName: sql<string>`coalesce(${branches.name}, 'Unassigned')`,
       patientNumber: patients.patientNumber,
       patientName: sql<string>`concat_ws(' ', ${patients.firstName}, ${patients.lastName})`,
       amount: payments.amount,
@@ -2529,6 +3043,7 @@ const getReportData = async (query: Record<string, unknown>) => {
     }).from(payments)
       .innerJoin(labOrders, eq(payments.orderId, labOrders.id))
       .innerJoin(patients, eq(labOrders.patientId, patients.id))
+      .leftJoin(branches, eq(labOrders.branchId, branches.id))
       .where(conditions.length ? and(...conditions) : undefined)
       .orderBy(desc(payments.receivedAt));
     const total = rows.reduce((sum, row) => sum + numberValue(row.amount), 0);
@@ -2539,31 +3054,40 @@ const getReportData = async (query: Record<string, unknown>) => {
     const conditions = [];
     if (from) conditions.push(gte(labOrders.createdAt, from));
     if (to) conditions.push(lt(labOrders.createdAt, to));
+    if (scopedBranchIds) conditions.push(inArray(labOrders.branchId, scopedBranchIds));
+    if (branchId) conditions.push(eq(labOrders.branchId, branchId));
     if (facilityId) conditions.push(eq(labOrders.facilityId, facilityId));
     const rows = await db.select({
       id: investigations.id,
+      branchId: sql<string>`coalesce(${labOrders.branchId}::text, '__unassigned__')`,
       code: investigations.code,
       name: investigations.name,
+      branchName: sql<string>`coalesce(${branches.name}, 'Unassigned')`,
+      branchCode: sql<string>`coalesce(${branches.code}, '')`,
       category: investigations.category,
       quantity: orderItems.quantity,
       lineTotal: orderItems.lineTotal,
     }).from(orderItems)
       .innerJoin(investigations, eq(orderItems.investigationId, investigations.id))
       .innerJoin(labOrders, eq(orderItems.orderId, labOrders.id))
+      .leftJoin(branches, eq(labOrders.branchId, branches.id))
       .where(conditions.length ? and(...conditions) : undefined);
     const grouped = new Map<string, any>();
     for (const row of rows) {
-      const current = grouped.get(row.id) || {
-        id: row.id,
+      const key = `${row.id}:${row.branchId}`;
+      const current = grouped.get(key) || {
+        id: key,
         code: row.code,
         name: row.name,
+        branchName: row.branchName,
+        branchCode: row.branchCode || "",
         category: row.category || "",
         requests: 0,
         revenue: 0,
       };
       current.requests += Number(row.quantity || 1);
       current.revenue += numberValue(row.lineTotal);
-      grouped.set(row.id, current);
+      grouped.set(key, current);
     }
     const result = Array.from(grouped.values()).sort((a, b) => b.requests - a.requests);
     return { rows: result, total: result.reduce((sum, row) => sum + row.revenue, 0), period: { from, to } };
@@ -2573,6 +3097,8 @@ const getReportData = async (query: Record<string, unknown>) => {
     const conditions = [];
     if (from) conditions.push(gte(patients.createdAt, from));
     if (to) conditions.push(lt(patients.createdAt, to));
+    if (scopedBranchIds) conditions.push(inArray(patients.branchId, scopedBranchIds));
+    if (branchId) conditions.push(eq(patients.branchId, branchId));
     if (facilityId) conditions.push(eq(patients.facilityId, facilityId));
     if (search) conditions.push(or(
       ilike(patients.patientNumber, `%${search}%`),
@@ -2582,6 +3108,7 @@ const getReportData = async (query: Record<string, unknown>) => {
     ));
     const rows = await db.select({
       id: patients.id,
+      branchName: sql<string>`coalesce(${branches.name}, 'Unassigned')`,
       patientNumber: patients.patientNumber,
       patientName: sql<string>`concat_ws(' ', ${patients.firstName}, ${patients.lastName})`,
       gender: patients.gender,
@@ -2591,6 +3118,7 @@ const getReportData = async (query: Record<string, unknown>) => {
       isInsured: patients.isInsured,
       createdAt: patients.createdAt,
     }).from(patients)
+      .leftJoin(branches, eq(patients.branchId, branches.id))
       .where(conditions.length ? and(...conditions) : undefined)
       .orderBy(desc(patients.createdAt));
     return { rows, total: rows.length, period: { from, to } };
@@ -2600,10 +3128,13 @@ const getReportData = async (query: Record<string, unknown>) => {
     const conditions = [];
     if (from) conditions.push(gte(resultEntries.enteredAt, from));
     if (to) conditions.push(lt(resultEntries.enteredAt, to));
+    if (scopedBranchIds) conditions.push(inArray(labOrders.branchId, scopedBranchIds));
+    if (branchId) conditions.push(eq(labOrders.branchId, branchId));
     if (facilityId) conditions.push(eq(labOrders.facilityId, facilityId));
     const rows = await db.select({
       id: resultEntries.id,
       orderNumber: labOrders.orderNumber,
+      branchName: sql<string>`coalesce(${branches.name}, 'Unassigned')`,
       patientNumber: patients.patientNumber,
       patientName: sql<string>`concat_ws(' ', ${patients.firstName}, ${patients.lastName})`,
       investigation: investigations.name,
@@ -2617,6 +3148,7 @@ const getReportData = async (query: Record<string, unknown>) => {
       .innerJoin(parameters, eq(resultEntries.parameterId, parameters.id))
       .innerJoin(orderItems, eq(resultEntries.orderItemId, orderItems.id))
       .innerJoin(labOrders, eq(orderItems.orderId, labOrders.id))
+      .leftJoin(branches, eq(labOrders.branchId, branches.id))
       .innerJoin(patients, eq(labOrders.patientId, patients.id))
       .innerJoin(investigations, eq(orderItems.investigationId, investigations.id))
       .where(conditions.length ? and(...conditions) : undefined)
@@ -2627,6 +3159,8 @@ const getReportData = async (query: Record<string, unknown>) => {
   const conditions = [];
   if (from) conditions.push(gte(labOrders.createdAt, from));
   if (to) conditions.push(lt(labOrders.createdAt, to));
+  if (scopedBranchIds) conditions.push(inArray(labOrders.branchId, scopedBranchIds));
+  if (branchId) conditions.push(eq(labOrders.branchId, branchId));
   if (facilityId) conditions.push(eq(labOrders.facilityId, facilityId));
   if (status) conditions.push(eq(labOrders.status, orderStatusFilter));
   if (paymentStatus) conditions.push(eq(labOrders.paymentStatus, paymentStatusFilter));
@@ -2639,6 +3173,7 @@ const getReportData = async (query: Record<string, unknown>) => {
   const rows = await db.select({
     id: labOrders.id,
     orderNumber: labOrders.orderNumber,
+    branchName: sql<string>`coalesce(${branches.name}, 'Unassigned')`,
     patientNumber: patients.patientNumber,
     patientName: sql<string>`concat_ws(' ', ${patients.firstName}, ${patients.lastName})`,
     status: labOrders.status,
@@ -2648,6 +3183,7 @@ const getReportData = async (query: Record<string, unknown>) => {
     createdAt: labOrders.createdAt,
   }).from(labOrders)
     .innerJoin(patients, eq(labOrders.patientId, patients.id))
+    .leftJoin(branches, eq(labOrders.branchId, branches.id))
     .where(conditions.length ? and(...conditions) : undefined)
     .orderBy(desc(labOrders.createdAt));
   const total = rows.reduce((sum, row) => sum + numberValue(row.totalAmount), 0);
@@ -2656,7 +3192,7 @@ const getReportData = async (query: Record<string, unknown>) => {
 };
 
 api.get("/reports/data", requireRole("admin", "doctor", "account"), asyncRoute(async (req, res) => {
-  res.json(await getReportData(req.query as unknown as Record<string, unknown>));
+  res.json(await getReportData(req.query as unknown as Record<string, unknown>, req.appUser!));
 }));
 
 api.get("/reports/export", requireRole("admin", "doctor", "account"), asyncRoute(async (req, res) => {
@@ -2666,6 +3202,7 @@ api.get("/reports/export", requireRole("admin", "doctor", "account"), asyncRoute
     Object.fromEntries(
       Object.entries(req.query).filter(([key]) => key !== "format" && key !== "download"),
     ) as Record<string, unknown>,
+    req.appUser!,
   );
   const rows = Array.isArray(report.rows) ? report.rows : [];
   const title = `${type.charAt(0).toUpperCase()}${type.slice(1)} report`;

@@ -117,6 +117,32 @@ export const facilities = pgTable("facilities", {
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
 
+export const branches = pgTable("branches", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  name: varchar("name", { length: 200 }).notNull(),
+  code: varchar("code", { length: 50 }).notNull(),
+  address: text("address"),
+  phone: varchar("phone", { length: 30 }),
+  email: varchar("email", { length: 200 }),
+  active: boolean("active").notNull().default(true),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+}, (table) => [
+  uniqueIndex("branches_code_uidx").on(table.code),
+  index("branches_name_idx").on(table.name),
+  index("branches_active_idx").on(table.active),
+]);
+
+export const userBranches = pgTable("user_branches", {
+  userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  branchId: uuid("branch_id").notNull().references(() => branches.id, { onDelete: "cascade" }),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+}, (table) => [
+  uniqueIndex("user_branches_user_branch_uidx").on(table.userId, table.branchId),
+  index("user_branches_user_idx").on(table.userId),
+  index("user_branches_branch_idx").on(table.branchId),
+]);
+
 export const laboratoryProfiles = pgTable("laboratory_profiles", {
   id: uuid("id").primaryKey().defaultRandom(),
   name: varchar("name", { length: 200 }).notNull().default("Laboratory"),
@@ -133,6 +159,12 @@ export const laboratoryProfiles = pgTable("laboratory_profiles", {
       precision: 10,
       scale: 2,
     }),
+  sendDailyAndWeeklyReports: boolean("send_daily_and_weekly_reports")
+      .notNull()
+      .default(false),
+  sendUserLoginReport: boolean("send_user_login_report")
+      .notNull()
+      .default(false),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
 
@@ -164,10 +196,12 @@ export const patients = pgTable("patients", {
   nhisNumber: varchar("nhis_number", { length: 50 }),
   nhisStatus: varchar("nhis_status", { length: 30 }),
   isInsured: boolean("is_insured").notNull().default(false),
+  branchId: uuid("branch_id").references(() => branches.id, { onDelete: "set null" }),
   facilityId: uuid("facility_id").notNull().references(() => facilities.id),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 }, (table) => [
+  index("patients_branch_idx").on(table.branchId),
   index("patients_facility_idx").on(table.facilityId),
   index("patients_nhis_idx").on(table.nhisNumber),
 ]);
@@ -231,6 +265,7 @@ export const labOrders = pgTable("lab_orders", {
   claimId: varchar("claim_id", { length: 50 }).notNull().unique(),
   claimCheckCode: varchar("claim_check_code", { length: 100 }),
   isInsured: boolean("is_insured").notNull().default(false),
+  branchId: uuid("branch_id").references(() => branches.id, { onDelete: "set null" }),
   patientId: uuid("patient_id").notNull().references(() => patients.id),
   facilityId: uuid("facility_id").notNull().references(() => facilities.id),
   createdBy: text("created_by").notNull().references(() => users.id),
@@ -244,6 +279,7 @@ export const labOrders = pgTable("lab_orders", {
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 }, (table) => [
+  index("lab_orders_branch_idx").on(table.branchId),
   index("lab_orders_patient_idx").on(table.patientId),
   index("lab_orders_facility_idx").on(table.facilityId),
   uniqueIndex("lab_orders_claim_id_uidx").on(table.claimId),

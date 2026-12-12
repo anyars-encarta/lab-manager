@@ -64,6 +64,7 @@ import { DataTablePagination } from "@/components/refine-ui/data-table/data-tabl
 import { API_URL } from "@/providers/constants";
 
 type Facility = { id: string; name: string; code?: string };
+type Branch = { id: string; name: string; code?: string };
 type Clinician = { id: string; name: string; phone?: string; email?: string; active: boolean };
 type Investigation = {
   id: string;
@@ -81,6 +82,7 @@ type Investigation = {
 };
 type Patient = {
   id: string;
+  branchId?: string;
   facilityId: string;
   patientNumber: string;
   firstName: string;
@@ -107,6 +109,7 @@ function getInvestigationCharge(test: Investigation) {
 export function PatientsPage() {
   const [patients, setPatients] = useState<Patient[]>([]);
   const [facilities, setFacilities] = useState<Facility[]>([]);
+  const [branches, setBranches] = useState<Branch[]>([]);
   const [clinicians, setClinicians] = useState<Clinician[]>([]);
   const [investigations, setInvestigations] = useState<Investigation[]>([]);
   const [search, setSearch] = useState("");
@@ -116,6 +119,7 @@ export function PatientsPage() {
   const [total, setTotal] = useState(0);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [facilityId, setFacilityId] = useState("");
+  const [branchId, setBranchId] = useState("");
   const [clinicianId, setClinicianId] = useState("");
   const [selectedTests, setSelectedTests] = useState<string[]>([]);
   const [investigationSearch, setInvestigationSearch] = useState("");
@@ -127,9 +131,11 @@ export function PatientsPage() {
   const [requestDialogOpen, setRequestDialogOpen] = useState(false);
   const [requestPatient, setRequestPatient] = useState<Patient | null>(null);
   const [requestFacilityId, setRequestFacilityId] = useState("");
+  const [requestBranchId, setRequestBranchId] = useState("");
   const [editDialogOpen, setEditDialogOpen] = useState(false);
   const [editingPatient, setEditingPatient] = useState<Patient | null>(null);
   const [editingFacilityId, setEditingFacilityId] = useState("");
+  const [editingBranchId, setEditingBranchId] = useState("");
   const [editingIsInsured, setEditingIsInsured] = useState(false);
   const [editingGender, setEditingGender] = useState("");
   const [editingNhisStatus, setEditingNhisStatus] = useState("");
@@ -199,6 +205,7 @@ export function PatientsPage() {
 
     const lookupGeneration = generation;
     const lookupResults = await Promise.allSettled([
+      fetch(`${API_URL}/api/branches`, { credentials: "include" }),
       fetch(`${API_URL}/api/facilities`, { credentials: "include" }),
       (async () => {
         const clinicians: Clinician[] = [];
@@ -244,8 +251,22 @@ export function PatientsPage() {
     ]);
     if (lookupGeneration !== requestGeneration.current) return;
 
-    const [facilityResult, clinicianResult, investigationResult] = lookupResults;
+    const [branchResult, facilityResult, clinicianResult, investigationResult] = lookupResults;
     const lookupErrors: string[] = [];
+    if (branchResult.status === "fulfilled" && branchResult.value.ok) {
+      try {
+        const branchData = await branchResult.value.json();
+        if (lookupGeneration === requestGeneration.current) {
+          setBranches(Array.isArray(branchData) ? branchData : []);
+        }
+      } catch {
+        if (lookupGeneration === requestGeneration.current)
+          lookupErrors.push("Branches returned invalid data");
+      }
+    } else {
+      if (lookupGeneration === requestGeneration.current)
+        lookupErrors.push("Branches are unavailable");
+    }
     if (facilityResult.status === "fulfilled" && facilityResult.value.ok) {
       try {
         const facilityData = await facilityResult.value.json();
@@ -325,6 +346,14 @@ export function PatientsPage() {
     void load(page, pageSize, debouncedSearch);
   }, [page, pageSize, debouncedSearch]);
 
+  useEffect(() => {
+    if (!branchId && branches.length === 1) setBranchId(branches[0].id);
+  }, [branchId, branches]);
+
+  useEffect(() => {
+    if (!requestBranchId && requestPatient?.branchId) setRequestBranchId(requestPatient.branchId);
+  }, [requestBranchId, requestPatient]);
+
   const availableTests = useMemo(
     () => investigations.filter((test) => test.active),
     [investigations],
@@ -360,6 +389,7 @@ export function PatientsPage() {
   const openExistingRequest = (patient: Patient) => {
     ++requestDialogGeneration.current;
     setRequestPatient(patient);
+    setRequestBranchId(patient.branchId || "");
     setRequestFacilityId("");
     setClinicianId("");
     setRequestIsInsured(Boolean(patient.isInsured));
@@ -379,6 +409,7 @@ export function PatientsPage() {
   const openEditPatient = (patient: Patient) => {
     ++editDialogGeneration.current;
     setEditingPatient(patient);
+    setEditingBranchId(patient.branchId || "");
     setEditingFacilityId(patient.facilityId);
     const insured = Boolean(patient.isInsured);
     setEditingIsInsured(insured);
@@ -392,6 +423,7 @@ export function PatientsPage() {
     ++editDialogGeneration.current;
     setEditDialogOpen(false);
     setEditingPatient(null);
+    setEditingBranchId("");
     setEditingFacilityId("");
     setEditingIsInsured(false);
     setEditingGender("");
@@ -411,6 +443,10 @@ export function PatientsPage() {
     }
     if (!editingFacilityId) {
       setEditingError("Select the referring facility.");
+      return;
+    }
+    if (!editingBranchId) {
+      setEditingError("Select the branch.");
       return;
     }
 
@@ -447,6 +483,7 @@ export function PatientsPage() {
         credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          branchId: editingBranchId,
           facilityId: editingFacilityId,
           firstName,
           lastName,
@@ -503,6 +540,10 @@ export function PatientsPage() {
       setError("Select the referring facility.");
       return;
     }
+    if (!requestBranchId) {
+      setError("Select the branch.");
+      return;
+    }
     if (!clinicianId) {
       setError("Select the referring clinician.");
       return;
@@ -528,6 +569,7 @@ export function PatientsPage() {
         credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          branchId: requestBranchId,
           facilityId: requestFacilityId,
           patientId: requestPatient.id,
           clinicianId,
@@ -555,6 +597,7 @@ export function PatientsPage() {
           patient.id === requestPatient.id
             ? {
                 ...patient,
+                branchId: requestBranchId,
                 isInsured: requestIsInsured,
                 nhisNumber: nhisNumber || undefined,
                 nhisStatus: nhisStatus || undefined,
@@ -584,6 +627,7 @@ export function PatientsPage() {
 
   const closeRegistrationDialog = () => {
     setDialogOpen(false);
+    setBranchId("");
     setSelectedTests([]);
     setInvestigationSearch("");
     setIsInsured(false);
@@ -597,6 +641,10 @@ export function PatientsPage() {
     setSuccess(null);
     if (!facilityId) {
       setError("Select the referring facility.");
+      return;
+    }
+    if (!branchId) {
+      setError("Select the branch.");
       return;
     }
     if (!clinicianId) {
@@ -631,6 +679,7 @@ export function PatientsPage() {
           credentials: "include",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
+            branchId,
             facilityId,
             patientId: existingPatient.id,
             clinicianId,
@@ -654,6 +703,7 @@ export function PatientsPage() {
             patient.id === existingPatient.id
               ? {
                   ...patient,
+                  branchId,
                   isInsured,
                   nhisNumber: nhisNumber || undefined,
                   nhisStatus: nhisStatus || undefined,
@@ -704,6 +754,7 @@ export function PatientsPage() {
         credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          branchId,
           facilityId,
           firstName: values.firstName,
           lastName: values.lastName,
@@ -734,6 +785,7 @@ export function PatientsPage() {
         operation: "registered",
       });
       setDialogOpen(false);
+      setBranchId("");
       setFacilityId("");
       setSelectedTests([]);
       const refreshedParams = new URLSearchParams({
@@ -846,6 +898,14 @@ export function PatientsPage() {
               <div className="grid min-h-0 flex-1 gap-6 overflow-y-auto px-6 py-5 lg:grid-cols-[1fr_0.9fr]">
                 <div className="space-y-4">
                   <div className="grid grid-cols-1 gap-3">
+                    <div className="space-y-2">
+                      <Label>Branch</Label>
+                      <BranchSelect
+                        branches={branches}
+                        value={branchId}
+                        onChange={setBranchId}
+                      />
+                    </div>
                     <div className="space-y-2">
                       <Label>Referring facility</Label>
                       <FacilitySelect
@@ -1105,6 +1165,8 @@ export function PatientsPage() {
           if (!open) {
             setSelectedTests([]);
             setInvestigationSearch("");
+            setRequestBranchId("");
+            setRequestFacilityId("");
             setRequestIsInsured(false);
             setError("");
           }
@@ -1129,6 +1191,14 @@ export function PatientsPage() {
             </DialogHeader>
             <div className="grid min-h-0 flex-1 gap-5 overflow-y-auto px-6 py-5">
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="space-y-2">
+                  <Label>Branch</Label>
+                  <BranchSelect
+                    branches={branches}
+                    value={requestBranchId}
+                    onChange={setRequestBranchId}
+                  />
+                </div>
                 <div className="space-y-2">
                   <Label>Referring facility</Label>
                   <FacilitySelect
@@ -1296,6 +1366,14 @@ export function PatientsPage() {
             </DialogHeader>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div className="space-y-2 sm:col-span-2">
+                <Label>Branch</Label>
+                <BranchSelect
+                  branches={branches}
+                  value={editingBranchId}
+                  onChange={setEditingBranchId}
+                />
+              </div>
               <div className="space-y-2 sm:col-span-2">
                 <Label>Referring facility</Label>
                 <FacilitySelect
@@ -1638,6 +1716,66 @@ function FacilitySelect({
                   />
                   {facility.name}
                   {facility.code ? ` — ${facility.code}` : ""}
+                </CommandItem>
+              ))}
+            </CommandGroup>
+          </CommandList>
+        </Command>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+function BranchSelect({
+  branches,
+  value,
+  onChange,
+}: {
+  branches: Branch[];
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const selected = branches.find((branch) => branch.id === value);
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <Button
+          type="button"
+          variant="outline"
+          role="combobox"
+          aria-expanded={open}
+          className="w-full justify-between"
+        >
+          {selected
+            ? `${selected.name}${selected.code ? ` — ${selected.code}` : ""}`
+            : "Select branch"}
+          <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent className="w-(--radix-popover-trigger-width) p-0" align="start">
+        <Command>
+          <CommandInput placeholder="Search branches..." />
+          <CommandList>
+            <CommandEmpty>No branch found.</CommandEmpty>
+            <CommandGroup>
+              {branches.map((branch) => (
+                <CommandItem
+                  key={branch.id}
+                  value={branch.id}
+                  keywords={[branch.name, branch.code || ""]}
+                  onSelect={() => {
+                    onChange(branch.id);
+                    setOpen(false);
+                  }}
+                >
+                  <Check
+                    className={`mr-2 h-4 w-4 ${
+                      branch.id === value ? "opacity-100" : "opacity-0"
+                    }`}
+                  />
+                  {branch.name}
+                  {branch.code ? ` — ${branch.code}` : ""}
                 </CommandItem>
               ))}
             </CommandGroup>

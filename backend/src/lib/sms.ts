@@ -112,6 +112,37 @@ function mapCodeToMessage(code: number) {
   }
 }
 
+const normalizeSmsProviderMessage = (value: string) => {
+  const trimmed = value.trim();
+  if (!trimmed) return "SMS provider returned an empty response.";
+  if (/invalid.*number|recipient/i.test(trimmed)) return "Invalid phone number.";
+  if (/insufficient|credit|balance/i.test(trimmed)) return "Insufficient balance.";
+  if (/scheduled|pending/i.test(trimmed)) return "Message scheduled for later delivery.";
+  return trimmed;
+};
+
+const parseProviderCode = (value: string) => {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (/^\d+$/.test(trimmed)) return Number.parseInt(trimmed, 10);
+  const match = trimmed.match(/^(\d{4})\b/);
+  if (!match) return null;
+  return Number.parseInt(match[1], 10);
+};
+
+const isSuccessfulSmsResponse = (text: string) => {
+  const normalized = text.trim().toLowerCase();
+  if (!normalized) return false;
+  if (/^(1000|1007)(?:\b|[:\-\s])/.test(normalized)) return true;
+  if (/^(?:\d+[:\-\s]+)?(?:success|submitted|scheduled|queued|accepted|sent)\b/.test(normalized)) {
+    return true;
+  }
+  if (/failed|invalid|error|insufficient|rejected|empty/i.test(normalized)) {
+    return false;
+  }
+  return false;
+};
+
 export const sendSms = async (opts: {
   to: string | string[]; // single or multiple recipients
   msg: string;
@@ -150,23 +181,35 @@ export const sendSms = async (opts: {
     const text = await res.text();
 
     // BulkSMSGH appears to return numeric response codes or plain text.
-    const parsed = Number(text.trim());
-    if (!Number.isNaN(parsed)) {
-      const message = mapCodeToMessage(parsed);
+    const parsedCode = parseProviderCode(text);
+    if (parsedCode != null) {
+      const message = mapCodeToMessage(parsedCode);
       return {
-        success: parsed === BulkSMSGHCode.MessageSubmitted || parsed === BulkSMSGHCode.MessageScheduled,
-        code: parsed,
+        success: parsedCode === BulkSMSGHCode.MessageSubmitted || parsedCode === BulkSMSGHCode.MessageScheduled,
+        code: parsedCode,
         raw: text,
         message,
-        retryable: parsed === BulkSMSGHCode.SendingFailed,
+        retryable: parsedCode === BulkSMSGHCode.SendingFailed,
+      };
+    }
+
+    const message = normalizeSmsProviderMessage(text);
+    const success = isSuccessfulSmsResponse(text);
+    if (success) {
+      return {
+        success: true,
+        code: BulkSMSGHCode.MessageSubmitted,
+        raw: text,
+        message,
+        retryable: false,
       };
     }
 
     return {
       success: false,
-      code: 0,
+      code: BulkSMSGHCode.SendingFailed,
       raw: text,
-      message: "Unexpected SMS provider response format.",
+      message,
       retryable: false,
     };
   } catch (e: unknown) {

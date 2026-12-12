@@ -141,6 +141,34 @@
       "when": 1796643600000,
       "tag": "0019_payment_discounts",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1797000000000,
+      "tag": "0020_branches",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1797000060000,
+      "tag": "0021_user_branches",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1797000120000,
+      "tag": "0022_branch_scope_columns",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1797067566259,
+      "tag": "0023_red_moira_mactaggert",
+      "breakpoints": true
     }
   ]
 }

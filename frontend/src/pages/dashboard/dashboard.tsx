@@ -32,10 +32,17 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Badge } from "@/components/ui/badge";
 import { Breadcrumb } from "@/components/refine-ui/layout/breadcrumb";
 import { Button } from "@/components/ui/button";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
 import { API_URL } from "@/providers/constants";
 
-type Identity = { name?: string; email: string; role: string };
+type Identity = {
+  name?: string;
+  email: string;
+  role: "admin" | "frontdesk" | "account" | "technician" | "doctor";
+  branches?: Array<{ id: string; name: string; code?: string }>;
+};
 type DashboardData = {
   kpis: {
     patients: number;
@@ -55,6 +62,14 @@ type DashboardData = {
   statusBreakdown: { status: string; value: number }[];
   paymentBreakdown: { method: string; amount: number }[];
   topInvestigations: { name: string; requests: number }[];
+  branchPerformance: {
+    branchId: string;
+    branchName: string;
+    orders: number;
+    billed: number;
+    collected: number;
+    outstanding: number;
+  }[];
 };
 
 function getTimeBasedGreeting(date = new Date()) {
@@ -70,6 +85,8 @@ export function Dashboard() {
   const [dashboard, setDashboard] = useState<DashboardData | null>(null);
   const [dashboardLoaded, setDashboardLoaded] = useState(false);
   const [orders, setOrders] = useState<any[]>([]);
+  const [branches, setBranches] = useState<Array<{ id: string; name: string; code?: string }>>([]);
+  const [branchId, setBranchId] = useState("");
   const [ordersLoaded, setOrdersLoaded] = useState(false);
   const [summaryError, setSummaryError] = useState("");
   const [ordersError, setOrdersError] = useState("");
@@ -90,7 +107,9 @@ export function Dashboard() {
     setDashboardLoaded(false);
     setSummaryError("");
     try {
-      const response = await fetch(`${API_URL}/api/reports/dashboard`, { credentials: "include" });
+      const params = new URLSearchParams();
+      if (branchId) params.set("branchId", branchId);
+      const response = await fetch(`${API_URL}/api/reports/dashboard${params.toString() ? `?${params}` : ""}`, { credentials: "include" });
       if (!response.ok) throw new Error(`Dashboard request failed (${response.status})`);
       const data = await response.json();
       if (generation === dashboardGeneration.current) {
@@ -115,7 +134,9 @@ export function Dashboard() {
     setOrdersError("");
     setOrdersLoaded(false);
     try {
-      const response = await fetch(`${API_URL}/api/orders`, { credentials: "include" });
+      const params = new URLSearchParams({ page: "1", pageSize: "6" });
+      if (branchId) params.set("branchId", branchId);
+      const response = await fetch(`${API_URL}/api/orders?${params.toString()}`, { credentials: "include" });
       if (!response.ok) throw new Error(`Orders request failed (${response.status})`);
       const data = await response.json();
       const orderRows = Array.isArray(data) ? data : Array.isArray(data?.data) ? data.data : null;
@@ -134,6 +155,13 @@ export function Dashboard() {
   };
 
   useEffect(() => {
+    void fetch(`${API_URL}/api/branches`, { credentials: "include" })
+      .then((response) => response.ok ? response.json() : [])
+      .then((rows) => setBranches(Array.isArray(rows) ? rows : []))
+      .catch(() => setBranches([]));
+  }, []);
+
+  useEffect(() => {
     void loadSummary();
     void loadOrders();
     const loadSmsBalance = async () => {
@@ -149,7 +177,7 @@ export function Dashboard() {
       }
     };
     void loadSmsBalance();
-  }, []);
+  }, [branchId, identity?.role]);
 
   const cards = [
     { title: "Registered patients", value: dashboard?.kpis?.patients ?? "—", detail: "All registered patients", icon: Users, color: "text-sky-600", bg: "bg-sky-50 dark:bg-sky-950/30" },
@@ -182,6 +210,22 @@ export function Dashboard() {
         <p className="text-sm font-medium text-blue-600">Laboratory overview</p>
         <h1 className="mt-1 text-3xl font-semibold tracking-tight">{greeting}, {identity?.name || "Team"}</h1>
         <p className="mt-1 text-sm text-muted-foreground">Here is what is happening across the laboratory today.</p>
+        {identity?.role === "admin" && (
+          <div className="mt-4 max-w-xs space-y-2">
+            <Label>Branch filter</Label>
+            <Select value={branchId || "all"} onValueChange={(value) => setBranchId(value === "all" ? "" : value)}>
+              <SelectTrigger><SelectValue placeholder="All branches" /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All branches</SelectItem>
+                {branches.map((branch) => (
+                  <SelectItem key={branch.id} value={branch.id}>
+                    {branch.name}{branch.code ? ` — ${branch.code}` : ""}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        )}
       </section>
 
       <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
@@ -256,7 +300,7 @@ export function Dashboard() {
         </Card>
       </section>
 
-      <section className="grid gap-4 lg:grid-cols-2">
+      <section className={`grid gap-4 ${identity?.role === "admin" ? "lg:grid-cols-3" : "lg:grid-cols-2"}`}>
         <Card>
           <CardHeader>
             <CardTitle className="text-base">Top investigations</CardTitle>
@@ -304,6 +348,34 @@ export function Dashboard() {
             )}
           </CardContent>
         </Card>
+
+        {identity?.role === "admin" && (
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Branch performance</CardTitle>
+              <CardDescription>Billed vs collected across branches (last 30 days)</CardDescription>
+            </CardHeader>
+            <CardContent className="h-75">
+              {!dashboardLoaded ? (
+                <div className="grid h-full place-items-center text-sm text-muted-foreground">Loading chart...</div>
+              ) : dashboard?.branchPerformance.length ? (
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={dashboard.branchPerformance} margin={{ left: 8, right: 12 }}>
+                    <CartesianGrid strokeDasharray="3 3" />
+                    <XAxis dataKey="branchName" tick={{ fontSize: 10 }} interval={0} angle={-20} textAnchor="end" height={56} />
+                    <YAxis tick={{ fontSize: 11 }} />
+                    <Tooltip formatter={(value: number | string, name: string) => [`GH₵ ${Number(value).toLocaleString()}`, name]} />
+                    <Legend />
+                    <Bar dataKey="billed" name="Billed" fill="#2563eb" radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="collected" name="Collected" fill="#10b981" radius={[4, 4, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              ) : (
+                <div className="grid h-full place-items-center text-sm text-muted-foreground">No branch performance data</div>
+              )}
+            </CardContent>
+          </Card>
+        )}
       </section>
 
       {(summaryError || ordersError) && (
